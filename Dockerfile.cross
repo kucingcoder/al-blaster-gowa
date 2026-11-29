@@ -1,0 +1,29 @@
+FROM rust:1-slim-bookworm
+
+ARG ZIG_VERSION=0.17.1
+ARG ZIGBUILD_VERSION=0.24.1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    xz-utils \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Zig for cross-compiling C dependencies (libsqlite3-sys, ring) cleanly
+RUN curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+    | tar -xJ -C /usr/local \
+    && ln -s "/usr/local/zig-x86_64-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig
+
+# Install prebuilt cargo-zigbuild
+RUN curl -fsSL "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz" \
+    | tar -xJ -C /usr/local/bin
+
+# Pre-install Rust targets for x86_64 and arm64 (musl static + glibc)
+RUN rustup target add \
+    x86_64-unknown-linux-musl \
+    aarch64-unknown-linux-musl \
+    x86_64-unknown-linux-gnu \
+    aarch64-unknown-linux-gnu
+
+WORKDIR /work
