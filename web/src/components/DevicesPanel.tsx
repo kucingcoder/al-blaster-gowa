@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { Device, PairingSnapshot, SettingsPublic } from '../types';
+import type { ApiKeyItem, Device, PairingSnapshot, SettingsPublic } from '../types';
 import { formatTimestamp, statusLabel } from '../utils';
 import { DeviceIntegrationModal } from './DeviceIntegrationModal';
 
 interface DevicesPanelProps {
   devices: Device[];
+  apiKeys: ApiKeyItem[];
   settings: SettingsPublic | null;
   pairings: Record<string, PairingSnapshot>;
   onPairingSnapshot: (snap: PairingSnapshot) => void;
@@ -15,6 +16,7 @@ interface DevicesPanelProps {
 
 export function DevicesPanel({
   devices,
+  apiKeys,
   settings,
   pairings,
   onPairingSnapshot,
@@ -399,9 +401,19 @@ export function DevicesPanel({
                     <span className={`status-pill ${d.webhook_enabled ? 'ok' : 'neutral'}`}>
                       Webhook: {d.webhook_enabled ? 'Aktif' : 'Off'}
                     </span>
-                    <span className={`status-pill ${d.has_device_api_key ? 'coral' : 'neutral'}`}>
-                      Device API Key: {d.has_device_api_key ? d.device_api_key_hint || 'Aktif' : 'Belum'}
-                    </span>
+                    {(() => {
+                      const scopedCount = apiKeys.filter(
+                        (k) =>
+                          k.enabled &&
+                          k.role === 'scoped' &&
+                          k.allowed_device_ids.includes(d.id),
+                      ).length;
+                      return (
+                        <span className={`status-pill ${scopedCount > 0 ? 'coral' : 'neutral'}`}>
+                          API Key Khusus: {scopedCount > 0 ? `${scopedCount} aktif` : 'Belum'}
+                        </span>
+                      );
+                    })()}
                     {d.webhook_last_status ? (
                       <span className="status-pill neutral">
                         {d.webhook_last_status}
@@ -721,6 +733,7 @@ export function DevicesPanel({
 
       <DeviceIntegrationModal
         device={integrationDevice}
+        apiKeys={apiKeys}
         onClose={() => setIntegrationDevice(null)}
         onSaved={onRefresh}
         notify={notify}

@@ -1,15 +1,15 @@
 export interface AuthStatusResponse {
   setup_completed: boolean;
-  auth_required: boolean;
-  authorized: boolean;
-  access_scope: 'master' | 'device' | 'open' | 'none';
-  scoped_device_id: string | null;
+  password_required: boolean;
+  authenticated: boolean;
   wa_device_name: string;
+  api_keys_count: number;
 }
 
 export interface SettingsPublic {
   gowa_default_device_id: string;
   has_api_key: boolean;
+  has_admin_password: boolean;
   setup_completed: boolean;
   wa_device_name: string;
   webhook_timeout_sec: number;
@@ -35,8 +35,6 @@ export interface SettingsPublic {
 
 export interface UpdateSettingsPayload {
   gowa_default_device_id?: string;
-  api_key?: string;
-  clear_api_key?: boolean;
   wa_device_name?: string;
   webhook_timeout_sec?: number;
   default_country_code?: string;
@@ -59,11 +57,11 @@ export interface UpdateSettingsPayload {
 }
 
 export interface CompleteSetupPayload {
+  admin_password: string;
   wa_device_name?: string;
   default_country_code?: string;
   timezone?: string;
-  api_key?: string;
-  clear_api_key?: boolean;
+  initial_api_key_name?: string;
   gowa_default_device_id?: string;
   webhook_timeout_sec?: number;
   delay_min_ms?: number;
@@ -77,6 +75,40 @@ export interface CompleteSetupPayload {
   active_hour_end?: string;
   simulate_typing?: boolean;
   check_number_before_send?: boolean;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  key_prefix: string;
+  role: 'master' | 'scoped' | string;
+  allowed_device_ids: string[];
+  enabled: boolean;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreatedApiKeyResponse {
+  key: ApiKeyItem;
+  raw_key: string;
+}
+
+export interface CompleteSetupResponse extends SettingsPublic {
+  initial_api_key: CreatedApiKeyResponse | null;
+}
+
+export interface CreateApiKeyPayload {
+  name: string;
+  role: 'master' | 'scoped';
+  allowed_device_ids: string[];
+}
+
+export interface UpdateApiKeyPayload {
+  name?: string;
+  role?: 'master' | 'scoped';
+  allowed_device_ids?: string[];
+  enabled?: boolean;
 }
 
 export interface Device {
@@ -169,40 +201,10 @@ export interface PairingSnapshot {
   updated_at: string;
 }
 
-export interface InboundMessage {
-  id: number;
-  device_id: string;
-  wa_message_id: string;
-  chat_jid: string;
-  sender_jid: string;
-  sender_phone: string;
-  push_name: string;
-  is_group: boolean;
-  is_from_me: boolean;
-  message_type: string;
-  text_body: string;
-  payload_json: string;
-  webhook_status: string;
-  webhook_attempts: number;
-  webhook_http_status: number | null;
-  webhook_error: string | null;
-  received_at: string;
-  delivered_at: string | null;
-}
-
-export interface PaginatedInboundMessages {
-  items: InboundMessage[];
-  total: number;
-  limit: number;
-  offset: number;
-}
-
 export interface Campaign {
   id: string;
   name: string;
-  template_text: string;
   media_type: 'text' | 'image' | 'file';
-  media_url: string;
   priority: number;
   requested_device_id: string | null;
   auto_failover: boolean;
@@ -224,10 +226,6 @@ export interface Message {
   recipient: string;
   raw_recipient: string;
   message_type: 'text' | 'image' | 'file';
-  template_text: string;
-  variables_json: string;
-  rendered_text: string | null;
-  media_url: string;
   priority: number;
   bypass_active_hours: boolean;
   requested_device_id: string | null;
@@ -283,7 +281,7 @@ export interface DashboardStats {
   devices_total: number;
   devices_ready: number;
   active_campaigns: number;
-  inbound_today: number;
+  webhook_forwarded_today: number;
   webhook_failed_today: number;
   daily_chart: DailyStatPoint[];
   server_time: string;
@@ -316,7 +314,6 @@ export type LiveEvent =
   | { type: 'queue_changed' }
   | { type: 'devices_changed' }
   | { type: 'pairing_updated'; pairing: PairingSnapshot }
-  | { type: 'inbound_received'; inbound: InboundMessage }
   | { type: 'activity_logged'; log: ActivityLog };
 
 export interface ToastItem {

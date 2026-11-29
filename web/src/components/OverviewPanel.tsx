@@ -9,7 +9,7 @@ interface OverviewPanelProps {
   devices: Device[];
   settings: SettingsPublic | null;
   messages: Message[];
-  onNavigate: (tab: 'queue' | 'devices' | 'inbound') => void;
+  onNavigate: (tab: 'queue' | 'devices') => void;
   onRefresh: () => void;
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -211,7 +211,7 @@ export function OverviewPanel({
 
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Pesan Masuk &amp; Webhook</p>
+            <p className="stat-label">Webhook Forward (Tanpa Simpan)</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -219,11 +219,11 @@ export function OverviewPanel({
             </span>
           </div>
           <div className="stat-value-row">
-            <p className="stat-value">{stats?.inbound_today ?? 0}</p>
+            <p className="stat-value">{stats?.webhook_forwarded_today ?? 0}</p>
             <span className={`stat-delta ${(stats?.webhook_failed_today ?? 0) > 0 ? 'down' : 'up'}`}>
               {(stats?.webhook_failed_today ?? 0) > 0
                 ? `${stats?.webhook_failed_today} gagal`
-                : 'Webhook normal'}
+                : 'Pass-through normal'}
             </span>
           </div>
           <p className="stat-meta">
@@ -231,9 +231,9 @@ export function OverviewPanel({
               type="button"
               className="btn btn-sm"
               style={{ padding: '0.1rem 0.5rem', minBlockSize: '24px' }}
-              onClick={() => onNavigate('inbound')}
+              onClick={() => onNavigate('devices')}
             >
-              Lihat log pesan masuk &rarr;
+              Atur webhook perangkat &rarr;
             </button>
           </p>
         </article>
@@ -254,7 +254,7 @@ export function OverviewPanel({
                 Terkirim
               </span>
               <span className="chart-legend-item">
-                <span className="legend-dot" style={{ background: 'var(--ink-strong)' }} />
+                <span className="legend-dot" style={{ background: 'var(--sunset-orange)' }} />
                 Gagal/Skip
               </span>
             </div>
@@ -264,14 +264,14 @@ export function OverviewPanel({
             <svg viewBox="0 0 560 225" width="100%" height="225" role="img" aria-label="Grafik pengiriman 7 hari terakhir">
               <defs>
                 <pattern
-                  id={`${stripeId}-coral`}
+                  id={`${stripeId}-wave`}
                   width="8"
                   height="8"
                   patternTransform="rotate(38)"
                   patternUnits="userSpaceOnUse"
                 >
-                  <rect width="8" height="8" fill="#f15a29" />
-                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255,255,255,0.22)" strokeWidth="3" />
+                  <rect width="8" height="8" fill="#285bac" />
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="#4cbfdd" strokeOpacity="0.4" strokeWidth="3" />
                 </pattern>
               </defs>
 
@@ -327,8 +327,8 @@ export function OverviewPanel({
                         width={barW}
                         height={failH}
                         rx="10"
-                        fill="var(--ink-strong)"
-                        opacity={isActive ? 1 : 0.78}
+                        fill="#fb6e30"
+                        opacity={isActive ? 1 : 0.82}
                       />
                     ) : null}
                     <rect
@@ -337,17 +337,17 @@ export function OverviewPanel({
                       width={barW}
                       height={sentH}
                       rx="14"
-                      fill={`url(#${stripeId}-coral)`}
-                      opacity={isActive || pt.sent > 0 ? 1 : 0.28}
+                      fill={`url(#${stripeId}-wave)`}
+                      opacity={isActive || pt.sent > 0 ? 1 : 0.32}
                     />
                     {isActive ? (
                       <g>
                         <circle
                           cx={x + barW / 2}
                           cy={Math.max(24, (failH > 0 ? failY : sentY) - 4)}
-                          r="4"
-                          fill="#ffffff"
-                          stroke="#f15a29"
+                          r="4.5"
+                          fill="#fcab30"
+                          stroke="#132953"
                           strokeWidth="2.5"
                         />
                         <rect
@@ -356,7 +356,7 @@ export function OverviewPanel({
                           width="68"
                           height="22"
                           rx="8"
-                          fill="#f15a29"
+                          fill="#132953"
                         />
                         <text
                           x={x + barW / 2}
@@ -397,11 +397,14 @@ export function OverviewPanel({
             </div>
             <div className="chart-legend">
               <span className="chart-legend-item">
-                <span className="legend-dot" style={{ background: 'var(--accent)' }} />
+                <span className="legend-dot" style={{ background: 'linear-gradient(135deg, var(--accent), var(--accent-wave))' }} />
                 Terpakai
               </span>
               <span className="chart-legend-item">
-                <span className="legend-dot" style={{ background: 'var(--ink-strong)' }} />
+                <span
+                  className="legend-dot"
+                  style={{ background: 'var(--surface-hover)', border: '1px solid var(--border-strong)' }}
+                />
                 Kapasitas
               </span>
             </div>
@@ -456,8 +459,8 @@ export function OverviewPanel({
                       style={{
                         blockSize: '11px',
                         borderRadius: '999px',
-                        background: 'var(--ink-strong)',
-                        opacity: 0.9,
+                        background: 'var(--surface-hover)',
+                        border: '1px solid var(--border)',
                         overflow: 'hidden',
                       }}
                     >
@@ -465,7 +468,7 @@ export function OverviewPanel({
                         style={{
                           inlineSize: `${Math.max(d.sent_today > 0 ? 5 : 0, pct)}%`,
                           blockSize: '100%',
-                          background: 'var(--accent)',
+                          background: 'linear-gradient(90deg, var(--accent) 0%, var(--accent-wave) 100%)',
                           borderRadius: '999px',
                         }}
                       />
@@ -478,27 +481,29 @@ export function OverviewPanel({
         </article>
       </section>
 
-      {/* Bottom Recent Messages Table matching Finexy Recent Orders */}
+      {/* Bottom Active Queue Table (zero message content retention) */}
       <section className="card">
         <div className="card-header">
           <div>
             <h2 id={tableCaptionId} className="card-title">
-              Pengiriman Terbaru
+              Antrian Pengiriman Aktif
             </h2>
-            <p className="card-subtitle">8 aktivitas antrian/pengiriman paling baru</p>
+            <p className="card-subtitle">
+              Pesan yang menunggu jeda anti-ban (isi teks tidak disimpan dan dihapus otomatis setelah terkirim)
+            </p>
           </div>
           <button
             type="button"
             className="btn btn-sm"
             onClick={() => onNavigate('queue')}
           >
-            Lihat Semua Antrian &rarr;
+            Kelola Antrian &rarr;
           </button>
         </div>
 
         {messages.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', margin: '0.5rem 0' }}>
-            Belum ada pesan di antrian. Klik <strong>+ Kirim Pesan</strong> untuk mencoba.
+            Tidak ada antrian aktif — seluruh pengiriman selesai tanpa menyisakan riwayat pesan.
           </p>
         ) : (
           <div
@@ -512,7 +517,7 @@ export function OverviewPanel({
               style={
                 {
                   '--col-2': '"Status"',
-                  '--col-3': '"Pesan"',
+                  '--col-3': '"Tipe"',
                   '--col-4': '"Device"',
                   '--col-5': '"Waktu"',
                   '--col-6': '"Aksi"',
@@ -521,12 +526,12 @@ export function OverviewPanel({
             >
               <thead>
                 <tr>
-                  <th style={{ inlineSize: '160px' }}>Tujuan</th>
-                  <th style={{ inlineSize: '115px' }}>Status</th>
-                  <th>Pesan</th>
-                  <th style={{ inlineSize: '130px' }}>Perangkat</th>
-                  <th style={{ inlineSize: '160px' }}>Waktu</th>
-                  <th style={{ inlineSize: '90px' }}>Detail</th>
+                  <th style={{ inlineSize: '180px' }}>Tujuan</th>
+                  <th style={{ inlineSize: '125px' }}>Status</th>
+                  <th style={{ inlineSize: '110px' }}>Tipe</th>
+                  <th style={{ inlineSize: '150px' }}>Perangkat</th>
+                  <th style={{ inlineSize: '175px' }}>Waktu</th>
+                  <th style={{ inlineSize: '95px' }}>Detail</th>
                 </tr>
               </thead>
               <tbody>
@@ -540,16 +545,12 @@ export function OverviewPanel({
                         {statusLabel(m.status)}
                       </span>
                     </td>
-                    <td>
-                      <div className="single-line">
-                        {m.rendered_text || m.template_text || `[${m.message_type}]`}
-                      </div>
-                    </td>
+                    <td className="mono">{m.message_type}</td>
                     <td className="mono single-line">
                       {m.device_id_used || m.requested_device_id || 'Default'}
                     </td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      {formatTimestamp(m.sent_at || m.scheduled_at || m.created_at)}
+                      {formatTimestamp(m.scheduled_at || m.created_at)}
                     </td>
                     <td>
                       <button

@@ -18,13 +18,9 @@ interface QueuePanelProps {
 }
 
 const STATUS_TABS = [
-  { key: 'all', label: 'Semua' },
-  { key: 'queued', label: 'Antri' },
+  { key: 'all', label: 'Semua Antri' },
+  { key: 'queued', label: 'Menunggu' },
   { key: 'processing', label: 'Mengirim' },
-  { key: 'sent', label: 'Terkirim' },
-  { key: 'failed', label: 'Gagal' },
-  { key: 'cancelled', label: 'Dibatalkan' },
-  { key: 'skipped', label: 'Dilewati' },
 ];
 
 function badgeTone(status: string): string {
@@ -208,10 +204,10 @@ export function QueuePanel({
         <div className="card-header">
           <div>
             <h2 id={tableCaptionId} className="card-title">
-              Antrian &amp; Log Pengiriman ({totalMessages})
+              Antrian Pengiriman Aktif ({totalMessages})
             </h2>
             <p className="card-subtitle">
-              Diurutkan berdasarkan terbaru. Worker otomatis mengirim berdasarkan prioritas tertinggi dan jeda acak.
+              Mode Pass-Through Anti-Ban: hanya menampilkan item yang sedang menunggu jeda/jadwal kirim. Isi pesan tidak disimpan dan otomatis dihapus setelah selesai.
             </p>
           </div>
         </div>
@@ -242,12 +238,12 @@ export function QueuePanel({
               }}
             >
               <label htmlFor="queue-search" className="visually-hidden">
-                Cari nomor atau isi pesan
+                Cari nomor tujuan
               </label>
               <input
                 id="queue-search"
                 type="search"
-                placeholder="Cari nomor / isi pesan..."
+                placeholder="Cari nomor tujuan..."
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -269,7 +265,7 @@ export function QueuePanel({
 
         {messages.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', margin: '1rem 0' }}>
-            Belum ada pesan yang cocok dengan filter saat ini.
+            Tidak ada item dalam antrian saat ini.
           </p>
         ) : (
           <div
@@ -283,10 +279,10 @@ export function QueuePanel({
               style={
                 {
                   '--col-2': '"Status"',
-                  '--col-3': '"Pesan"',
+                  '--col-3': '"Tipe & Info"',
                   '--col-4': '"Prioritas"',
                   '--col-5': '"Device"',
-                  '--col-6': '"Waktu"',
+                  '--col-6': '"Jadwal"',
                   '--col-7': '"Aksi"',
                 } as React.CSSProperties
               }
@@ -294,11 +290,11 @@ export function QueuePanel({
               <thead>
                 <tr>
                   <th style={{ inlineSize: '165px' }}>Tujuan</th>
-                  <th style={{ inlineSize: '110px' }}>Status</th>
-                  <th>Pesan</th>
+                  <th style={{ inlineSize: '115px' }}>Status</th>
+                  <th>Tipe &amp; Catatan</th>
                   <th style={{ inlineSize: '115px' }}>Prioritas</th>
-                  <th style={{ inlineSize: '125px' }}>Device</th>
-                  <th style={{ inlineSize: '165px' }}>Waktu</th>
+                  <th style={{ inlineSize: '130px' }}>Device</th>
+                  <th style={{ inlineSize: '165px' }}>Jadwal</th>
                   <th style={{ inlineSize: '150px' }}>Aksi</th>
                 </tr>
               </thead>
@@ -314,8 +310,8 @@ export function QueuePanel({
                       </span>
                     </td>
                     <td>
-                      <div className="single-line">
-                        {m.rendered_text || m.template_text || `[${m.message_type}]`}
+                      <div className="single-line mono" style={{ fontSize: '0.82rem' }}>
+                        [{m.message_type}] {m.attempts > 0 ? `· percobaan ${m.attempts}/${m.max_attempts}` : '· isi tidak disimpan'}
                       </div>
                       {m.last_error ? (
                         <div className="single-line" style={{ color: 'var(--danger)', fontSize: '0.78rem' }}>
@@ -329,7 +325,7 @@ export function QueuePanel({
                       {m.auto_failover ? ' ↻' : ''}
                     </td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      {formatTimestamp(m.sent_at || m.scheduled_at || m.created_at)}
+                      {formatTimestamp(m.scheduled_at || m.created_at)}
                     </td>
                     <td>
                       <div className="row-actions">

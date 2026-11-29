@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, getStoredApiKey, setStoredApiKey, subscribeEvents } from './api';
+import { ApiError, api, subscribeEvents } from './api';
 import { ApiDocsPanel } from './components/ApiDocsPanel';
+import { ApiKeysPanel } from './components/ApiKeysPanel';
+import { BrandLogo } from './components/BrandLogo';
 import { CampaignsPanel } from './components/CampaignsPanel';
 import { DevicesPanel } from './components/DevicesPanel';
-import { InboundPanel } from './components/InboundPanel';
 import { LogsPanel } from './components/LogsPanel';
 import { OverviewPanel } from './components/OverviewPanel';
 import { QueuePanel } from './components/QueuePanel';
@@ -13,10 +14,11 @@ import { SetupWizard } from './components/SetupWizard';
 import { ToastRegion } from './components/ToastRegion';
 import type {
   ActivityLog,
+  ApiKeyItem,
   Campaign,
+  CreatedApiKeyResponse,
   DashboardStats,
   Device,
-  InboundMessage,
   Message,
   PairingSnapshot,
   SettingsPublic,
@@ -28,8 +30,8 @@ type TabKey =
   | 'queue'
   | 'campaigns'
   | 'devices'
-  | 'inbound'
   | 'logs'
+  | 'api_keys'
   | 'settings'
   | 'docs';
 
@@ -52,27 +54,26 @@ export function App() {
   const [setupDefaults, setSetupDefaults] = useState<SettingsPublic | null>(null);
 
   const [authNeeded, setAuthNeeded] = useState(false);
-  const [authRequired, setAuthRequired] = useState(false);
+  const [passwordRequired, setPasswordRequired] = useState(true);
   const [authError, setAuthError] = useState('');
-  const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [settings, setSettings] = useState<SettingsPublic | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
+  const [initialRevealedKey, setInitialRevealedKey] = useState<CreatedApiKeyResponse | null>(null);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [totalMessages, setTotalMessages] = useState(0);
-  const [inbound, setInbound] = useState<InboundMessage[]>([]);
-  const [totalInbound, setTotalInbound] = useState(0);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [topSearchDraft, setTopSearchDraft] = useState('');
-  const [inbDeviceFilter, setInbDeviceFilter] = useState('');
-  const [inbStatusFilter, setInbStatusFilter] = useState('all');
-  const [inbSearchQuery, setInbSearchQuery] = useState('');
 
   const [quickSendOpen, setQuickSendOpen] = useState(false);
   const [pairings, setPairings] = useState<Record<string, PairingSnapshot>>({});
@@ -130,23 +131,11 @@ export function App() {
     setTotalMessages(msgRes.total);
   }, [statusFilter, searchQuery]);
 
-  const refreshInbound = useCallback(async () => {
-    const inbRes = await api.listInbound({
-      device_id: inbDeviceFilter || undefined,
-      status: inbStatusFilter,
-      search: inbSearchQuery,
-      limit: 80,
-      offset: 0,
-    });
-    setInbound(inbRes.items);
-    setTotalInbound(inbRes.total);
-  }, [inbDeviceFilter, inbStatusFilter, inbSearchQuery]);
-
   const refreshAll = useCallback(async () => {
     try {
       const auth = await api.authStatus();
       setSetupCompleted(auth.setup_completed);
-      setAuthRequired(auth.auth_required);
+      setPasswordRequired(auth.password_required);
 
       if (!auth.setup_completed) {
         const setupInfo = await api.getSetup().catch(() => null);
@@ -155,16 +144,13 @@ export function App() {
         return;
       }
 
-      if (auth.auth_required && (!auth.authorized || auth.access_scope !== 'master')) {
+      if (!auth.authenticated) {
         setAuthNeeded(true);
-        if (auth.authorized && auth.access_scope === 'device') {
-          setAuthError('Kunci yang dimasukkan adalah Device API Key. Gunakan Master API Key untuk membuka dashboard.');
-        }
         return;
       }
       setAuthNeeded(false);
 
-      const [st, s, devs, camps, msgRes, inbRes, logRows] = await Promise.all([
+      const [st, s, devs, camps, msgRes, logRows, keyRows] = await Promise.all([
         api.getStats(),
         api.getSettings(),
         api.listDevices(),
@@ -175,14 +161,8 @@ export function App() {
           limit: 80,
           offset: 0,
         }),
-        api.listInbound({
-          device_id: inbDeviceFilter || undefined,
-          status: inbStatusFilter,
-          search: inbSearchQuery,
-          limit: 80,
-          offset: 0,
-        }),
         api.listLogs(),
+        api.listApiKeys(),
       ]);
 
       setStats(st);
@@ -191,17 +171,16 @@ export function App() {
       setCampaigns(camps);
       setMessages(msgRes.items);
       setTotalMessages(msgRes.total);
-      setInbound(inbRes.items);
-      setTotalInbound(inbRes.total);
       setLogs(logRows);
+      setApiKeys(keyRows);
     } catch (err) {
-      if (err instanceof Error && err.message.includes('API Key')) {
+      if (err instanceof ApiError && err.status === 401) {
         setAuthNeeded(true);
       }
     } finally {
       setBootLoading(false);
     }
-  }, [statusFilter, searchQuery, inbDeviceFilter, inbStatusFilter, inbSearchQuery]);
+  }, [statusFilter, searchQuery]);
 
   useEffect(() => {
     void refreshAll();
@@ -234,9 +213,6 @@ export function App() {
             void api.listDevices().then(setDevices).catch(() => {});
             scheduleQueueRefresh();
           }
-        } else if (ev.type === 'inbound_received') {
-          void refreshInbound().catch(() => {});
-          scheduleQueueRefresh();
         } else if (ev.type === 'activity_logged') {
           setLogs((prev) => [ev.log, ...prev.slice(0, 99)]);
         }
@@ -248,29 +224,36 @@ export function App() {
       if (timer !== null) window.clearTimeout(timer);
       unsub();
     };
-  }, [bootLoading, setupCompleted, authNeeded, refreshQueue, refreshInbound]);
+  }, [bootLoading, setupCompleted, authNeeded, refreshQueue]);
 
   const handleAuthSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setAuthError('');
-    setStoredApiKey(apiKeyDraft);
-    const auth = await api.authStatus().catch(() => null);
-    if (auth && (!auth.authorized || auth.access_scope !== 'master')) {
-      setStoredApiKey('');
-      setAuthError('Master API Key tidak cocok. Periksa kembali kunci Anda.');
-      return;
+    setLoggingIn(true);
+    try {
+      await api.login(passwordDraft);
+      setPasswordDraft('');
+      setShowLoginPassword(false);
+      await refreshAll();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'Password dashboard salah. Periksa kembali password Anda.',
+      );
+    } finally {
+      setLoggingIn(false);
     }
-    setApiKeyDraft('');
-    await refreshAll();
   };
 
-  const handleLogoutDashboard = () => {
-    setStoredApiKey('');
-    if (authRequired) {
+  const handleLogoutDashboard = async () => {
+    await api.logout().catch(() => {});
+    if (passwordRequired) {
       setAuthNeeded(true);
-      notify('info', 'Sesi dikunci', 'Masukkan kembali Master API Key untuk membuka dashboard.');
+      notify('info', 'Keluar dari sesi dashboard', 'Masukkan password dashboard untuk masuk kembali.');
     } else {
-      notify('info', 'Mode Lokal Terbuka', 'Aktifkan Master API Key di Pengaturan bila ingin mengunci dashboard.');
+      navigateTo('settings');
+      notify('info', 'Password belum diatur', 'Atur Password Dashboard Admin di halaman Pengaturan untuk mengunci dashboard.');
     }
   };
 
@@ -289,9 +272,14 @@ export function App() {
       <>
         <SetupWizard
           defaults={setupDefaults}
-          onCompleted={(firstDeviceCreated) => {
+          onCompleted={({ firstDeviceCreated, initialApiKey }) => {
             setSetupCompleted(true);
-            if (firstDeviceCreated) setTab('devices');
+            if (initialApiKey) {
+              setInitialRevealedKey(initialApiKey);
+              setTab('api_keys');
+            } else if (firstDeviceCreated) {
+              setTab('devices');
+            }
             void refreshAll();
           }}
           notify={notify}
@@ -306,16 +294,14 @@ export function App() {
       <div className="setup-shell">
         <main className="setup-card auth-gate">
           <div className="brand" style={{ marginBottom: '1rem' }}>
-            <div className="brand-mark" aria-hidden="true">
-              al
-            </div>
+            <BrandLogo size={44} />
             <div>
               <h1 className="brand-title">Masuk ke al-blaster</h1>
               <p className="brand-sub">Pure-Rust WhatsApp Gateway &amp; Anti-Ban</p>
             </div>
           </div>
           <p className="card-subtitle" style={{ marginBottom: '1rem' }}>
-            Dashboard dilindungi Master API Key. Masukkan kunci Anda untuk melanjutkan.
+            Masukkan password admin Dashboard Web untuk mengelola gateway (API Key hanya digunakan untuk REST API eksternal).
           </p>
           <form className="form-stack" onSubmit={handleAuthSubmit}>
             {authError ? (
@@ -324,22 +310,33 @@ export function App() {
               </div>
             ) : null}
             <div className="field">
-              <label htmlFor="auth-key">Master API Key</label>
-              <input
-                id="auth-key"
-                type="password"
-                required
-                autoFocus
-                aria-invalid={authError ? 'true' : 'false'}
-                value={apiKeyDraft}
-                onChange={(e) => {
-                  setApiKeyDraft(e.target.value);
-                  if (authError) setAuthError('');
-                }}
-              />
+              <label htmlFor="auth-pwd">Password Dashboard</label>
+              <div className="password-row">
+                <input
+                  id="auth-pwd"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  autoFocus
+                  aria-invalid={authError ? 'true' : 'false'}
+                  value={passwordDraft}
+                  onChange={(e) => {
+                    setPasswordDraft(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-pressed={showLoginPassword}
+                  onClick={() => setShowLoginPassword((v) => !v)}
+                >
+                  {showLoginPassword ? 'Sembunyi' : 'Lihat'}
+                </button>
+              </div>
             </div>
-            <button type="submit" className="btn btn-primary">
-              Buka Dashboard
+            <button type="submit" className="btn btn-primary" disabled={loggingIn}>
+              {loggingIn ? 'Memverifikasi...' : 'Masuk Dashboard'}
             </button>
           </form>
         </main>
@@ -364,9 +361,7 @@ export function App() {
       <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Sidebar navigasi">
         <div className="sidebar-brand">
           <div className="brand">
-            <div className="brand-mark" aria-hidden="true">
-              al
-            </div>
+            <BrandLogo size={38} />
             <div style={{ minInlineSize: 0 }}>
               <strong className="brand-title" style={{ display: 'block' }}>
                 al-blaster
@@ -462,23 +457,6 @@ export function App() {
               <button
                 type="button"
                 className="nav-tab"
-                aria-current={tab === 'inbound' ? 'page' : undefined}
-                onClick={() => navigateTo('inbound')}
-              >
-                <span className="nav-tab-inner">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                  </svg>
-                  Pesan Masuk
-                </span>
-                {(stats?.webhook_failed_today ?? 0) > 0 ? (
-                  <span className="nav-badge">{stats?.webhook_failed_today}</span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                className="nav-tab"
                 aria-current={tab === 'logs' ? 'page' : undefined}
                 onClick={() => navigateTo('logs')}
               >
@@ -496,6 +474,25 @@ export function App() {
           <div>
             <div className="nav-section-label">Sistem</div>
             <div className="nav-list">
+              <button
+                type="button"
+                className="nav-tab"
+                aria-current={tab === 'api_keys' ? 'page' : undefined}
+                onClick={() => navigateTo('api_keys')}
+              >
+                <span className="nav-tab-inner">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+                  </svg>
+                  API Keys
+                </span>
+                {apiKeys.filter((k) => k.enabled).length > 0 ? (
+                  <span className="nav-badge neutral">
+                    {apiKeys.filter((k) => k.enabled).length}
+                  </span>
+                ) : null}
+              </button>
+
               <button
                 type="button"
                 className="nav-tab"
@@ -539,16 +536,14 @@ export function App() {
           >
             Tema: {theme === 'auto' ? 'Otomatis' : theme === 'dark' ? 'Gelap' : 'Terang'}
           </button>
-          {getStoredApiKey() || authRequired ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              style={{ justifyContent: 'flex-start' }}
-              onClick={handleLogoutDashboard}
-            >
-              Kunci / Keluar
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            style={{ justifyContent: 'flex-start' }}
+            onClick={() => void handleLogoutDashboard()}
+          >
+            {passwordRequired ? 'Keluar' : 'Atur Password'}
+          </button>
         </div>
       </aside>
 
@@ -600,12 +595,10 @@ export function App() {
             </span>
 
             <div className="gateway-chip">
-              <div className="gateway-avatar" aria-hidden="true">
-                WA
-              </div>
+              <BrandLogo size={28} />
               <div className="gateway-chip-text">
                 <strong>{settings?.wa_device_name || 'al-blaster'}</strong>
-                <span>{authRequired ? 'API Key Aktif' : 'Mode Lokal'}</span>
+                <span>{passwordRequired ? 'Password Aktif' : 'Belum Ada Password'}</span>
               </div>
             </div>
 
@@ -620,6 +613,26 @@ export function App() {
         </header>
 
         <main className="main-content">
+          {!passwordRequired ? (
+            <div className="secret-reveal-banner" role="alert" style={{ marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <div>
+                  <strong>Password Dashboard Belum Diatur</strong>
+                  <div className="hint">
+                    Agar Dashboard Web terlindungi, segera buat Password Admin di menu Pengaturan.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => navigateTo('settings')}
+                >
+                  Atur Password Sekarang
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {tab === 'overview' ? (
             <OverviewPanel
               stats={stats}
@@ -658,6 +671,7 @@ export function App() {
           {tab === 'devices' ? (
             <DevicesPanel
               devices={devices}
+              apiKeys={apiKeys}
               settings={settings}
               pairings={pairings}
               onPairingSnapshot={(snap) =>
@@ -668,26 +682,21 @@ export function App() {
             />
           ) : null}
 
-          {tab === 'inbound' ? (
-            <InboundPanel
-              devices={devices}
-              inbound={inbound}
-              total={totalInbound}
-              deviceFilter={inbDeviceFilter}
-              statusFilter={inbStatusFilter}
-              searchQuery={inbSearchQuery}
-              onDeviceFilterChange={setInbDeviceFilter}
-              onStatusFilterChange={setInbStatusFilter}
-              onSearchChange={setInbSearchQuery}
-              onRefresh={() => void refreshInbound()}
-              notify={notify}
-            />
-          ) : null}
-
           {tab === 'logs' ? (
             <LogsPanel
               logs={logs}
               onRefresh={() => void api.listLogs().then(setLogs)}
+            />
+          ) : null}
+
+          {tab === 'api_keys' ? (
+            <ApiKeysPanel
+              apiKeys={apiKeys}
+              devices={devices}
+              initialRevealedKey={initialRevealedKey}
+              onDismissInitialRevealed={() => setInitialRevealedKey(null)}
+              onRefresh={() => void refreshAll()}
+              notify={notify}
             />
           ) : null}
 

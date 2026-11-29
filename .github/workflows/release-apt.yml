@@ -1,0 +1,155 @@
+name: Release & Publish APT Repository
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Buat atau perbarui GitHub Release untuk tag v<versi Cargo.toml>'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build .deb & APT Repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read & verify version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VER="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)"
+          if [[ -z "$CARGO_VER" ]]; then
+            echo "Error: Gagal membaca version dari Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            EXPECTED_TAG="v${CARGO_VER}"
+            if [[ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]]; then
+              echo "Error: Tag rilis (${GITHUB_REF_NAME}) harus cocok dengan versi Cargo.toml (${EXPECTED_TAG})." >&2
+              exit 1
+            fi
+          fi
+          echo "version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CARGO_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install APT & GPG packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils gnupg xz-utils file
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Web UI (React + Vite)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Rust toolchain (musl targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Zig & cargo-zigbuild tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/al-blaster-tools
+          key: al-blaster-tools-${{ runner.os }}-${{ hashFiles('build.sh') }}
+
+      - name: Run Rust unit tests
+        run: cargo test
+
+      - name: Cross-build static binaries & .deb packages (amd64 & arm64)
+        run: ./build.sh --mode host --skip-web --deb
+
+      - name: Build signed APT repository & GitHub Pages site
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APT_GPG_PRIVATE_KEY:-}" ]]; then
+            echo "Error: Secret APT_GPG_PRIVATE_KEY belum dikonfigurasi di Settings -> Secrets and variables -> Actions." >&2
+            exit 1
+          fi
+
+          GNUPGHOME="$(mktemp -d)"
+          KEY_TMP="$(mktemp)"
+          trap 'rm -rf "$GNUPGHOME" "$KEY_TMP"' EXIT
+          chmod 700 "$GNUPGHOME"
+          export GNUPGHOME
+
+          if printf '%s' "$APT_GPG_PRIVATE_KEY" | grep -q "BEGIN PGP PRIVATE KEY BLOCK"; then
+            printf '%s\n' "$APT_GPG_PRIVATE_KEY" > "$KEY_TMP"
+          else
+            printf '%s' "$APT_GPG_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d > "$KEY_TMP"
+          fi
+
+          if [[ -n "${APT_GPG_PASSPHRASE:-}" ]]; then
+            printf '%s' "$APT_GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import "$KEY_TMP"
+          else
+            printf '' | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import "$KEY_TMP"
+          fi
+
+          mkdir -p dist/pages
+          bash packaging/apt/build-apt-repo.sh --deb-dir dist --out-dir dist/pages/apt
+          cp install.sh dist/pages/install.sh
+          cp packaging/apt/index.html dist/pages/index.html
+          cp web/public/logo-128.webp web/public/logo-128.png web/public/favicon.ico web/public/favicon-32.png dist/pages/
+          touch dist/pages/.nojekyll
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/pages
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: al-blaster ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/al-blaster_*.deb
+            dist/al-blaster-linux-*
+            dist/SHA256SUMS
+            dist/pages/apt/al-blaster.gpg
+            install.sh
+
+  deploy:
+    name: Deploy APT Repository to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

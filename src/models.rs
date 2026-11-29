@@ -40,6 +40,8 @@ pub struct Settings {
     pub setup_completed: bool,
     pub wa_device_name: String,
     pub webhook_timeout_sec: i64,
+    #[serde(skip_serializing)]
+    pub admin_password_hash: String,
     pub updated_at: String,
 }
 
@@ -48,6 +50,7 @@ pub struct Settings {
 pub struct SettingsPublic {
     pub gowa_default_device_id: String,
     pub has_api_key: bool,
+    pub has_admin_password: bool,
     pub setup_completed: bool,
     pub wa_device_name: String,
     pub webhook_timeout_sec: i64,
@@ -76,6 +79,7 @@ impl From<&Settings> for SettingsPublic {
         Self {
             gowa_default_device_id: s.gowa_default_device_id.clone(),
             has_api_key: !s.api_key.is_empty(),
+            has_admin_password: !s.admin_password_hash.is_empty(),
             setup_completed: s.setup_completed,
             wa_device_name: s.wa_device_name.clone(),
             webhook_timeout_sec: s.webhook_timeout_sec,
@@ -133,11 +137,11 @@ pub struct UpdateSettingsRequest {
 /// One-time setup wizard payload (valid only while `setup_completed = 0`).
 #[derive(Debug, Deserialize)]
 pub struct CompleteSetupRequest {
+    pub admin_password: String,
     pub wa_device_name: Option<String>,
     pub default_country_code: Option<String>,
     pub timezone: Option<String>,
-    pub api_key: Option<String>,
-    pub clear_api_key: Option<bool>,
+    pub initial_api_key_name: Option<String>,
     #[serde(alias = "default_device_id")]
     pub gowa_default_device_id: Option<String>,
     pub webhook_timeout_sec: Option<i64>,
@@ -301,8 +305,12 @@ pub struct PairingSnapshot {
 pub struct Campaign {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub template_text: String,
     pub media_type: String,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub media_url: String,
     pub priority: i64,
     pub requested_device_id: Option<String>,
@@ -352,9 +360,14 @@ pub struct Message {
     pub recipient: String,
     pub raw_recipient: String,
     pub message_type: String,
+    #[serde(skip_serializing)]
     pub template_text: String,
+    #[serde(skip_serializing)]
     pub variables_json: String,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub rendered_text: Option<String>,
+    #[serde(skip_serializing)]
     pub media_url: String,
     pub priority: i64,
     pub bypass_active_hours: bool,
@@ -455,43 +468,22 @@ pub struct QueueCounts {
     pub sent_today: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
-pub struct InboundMessage {
-    pub id: i64,
-    pub device_id: String,
-    pub wa_message_id: String,
-    pub chat_jid: String,
-    pub sender_jid: String,
-    pub sender_phone: String,
-    pub push_name: String,
-    pub is_group: bool,
-    pub is_from_me: bool,
-    pub message_type: String,
-    pub text_body: String,
-    pub payload_json: String,
-    pub webhook_status: String,
-    pub webhook_attempts: i64,
-    pub webhook_http_status: Option<i64>,
-    pub webhook_error: Option<String>,
-    pub received_at: String,
-    pub delivered_at: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct InboundFilterQuery {
-    pub device_id: Option<String>,
-    pub status: Option<String>,
-    pub search: Option<String>,
-    pub limit: Option<i64>,
-    pub offset: Option<i64>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct DailyStatPoint {
     pub date: String,
     pub label: String,
     pub sent: i64,
     pub failed: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct DailyStatAggregate {
+    pub stat_date: String,
+    pub sent_count: i64,
+    pub failed_count: i64,
+    pub skipped_count: i64,
+    pub webhook_forwarded_count: i64,
+    pub webhook_failed_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -501,7 +493,7 @@ pub struct DashboardStats {
     pub devices_total: i64,
     pub devices_ready: i64,
     pub active_campaigns: i64,
-    pub inbound_today: i64,
+    pub webhook_forwarded_today: i64,
     pub webhook_failed_today: i64,
     pub daily_chart: Vec<DailyStatPoint>,
     pub server_time: String,
@@ -516,10 +508,89 @@ pub enum LiveEvent {
     QueueChanged,
     DevicesChanged,
     PairingUpdated { pairing: PairingSnapshot },
-    InboundReceived { inbound: InboundMessage },
     ActivityLogged { log: ActivityLog },
 }
 
 fn default_message_type() -> String {
     "text".to_string()
+}
+
+fn default_api_key_role() -> String {
+    "scoped".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: Option<String>,
+    pub new_password: String,
+}
+
+/// Stored API key metadata and SHA-256 hash for external REST API authentication.
+#[derive(Debug, Clone, FromRow)]
+pub struct ApiKeyRecord {
+    pub id: String,
+    pub name: String,
+    pub key_prefix: String,
+    #[allow(dead_code)]
+    pub key_hash: String,
+    pub role: String,
+    pub allowed_device_ids_json: String,
+    pub enabled: bool,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Public API key metadata returned to the Web Dashboard (never exposes raw token or hash).
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiKeyPublic {
+    pub id: String,
+    pub name: String,
+    pub key_prefix: String,
+    pub role: String,
+    pub allowed_device_ids: Vec<String>,
+    pub enabled: bool,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<&ApiKeyRecord> for ApiKeyPublic {
+    fn from(r: &ApiKeyRecord) -> Self {
+        let allowed_device_ids =
+            serde_json::from_str::<Vec<String>>(&r.allowed_device_ids_json).unwrap_or_default();
+        Self {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            key_prefix: r.key_prefix.clone(),
+            role: r.role.clone(),
+            allowed_device_ids,
+            enabled: r.enabled,
+            last_used_at: r.last_used_at.clone(),
+            created_at: r.created_at.clone(),
+            updated_at: r.updated_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateApiKeyRequest {
+    pub name: String,
+    #[serde(default = "default_api_key_role")]
+    pub role: String,
+    #[serde(default)]
+    pub allowed_device_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateApiKeyRequest {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub allowed_device_ids: Option<Vec<String>>,
+    pub enabled: Option<bool>,
 }

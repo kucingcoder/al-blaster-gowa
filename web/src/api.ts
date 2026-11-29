@@ -1,46 +1,27 @@
 import type {
   ActivityLog,
+  ApiKeyItem,
   AuthStatusResponse,
   BulkEnqueueResponse,
   Campaign,
   CompleteSetupPayload,
+  CompleteSetupResponse,
+  CreateApiKeyPayload,
   CreateDevicePayload,
+  CreatedApiKeyResponse,
   DashboardStats,
   Device,
-  InboundMessage,
   LiveEvent,
   Message,
-  PaginatedInboundMessages,
   PaginatedMessages,
   PairCodePayload,
   PairingSnapshot,
   RecipientInput,
   SettingsPublic,
+  UpdateApiKeyPayload,
   UpdateDevicePayload,
   UpdateSettingsPayload,
 } from './types';
-
-const API_KEY_STORAGE = 'al_blaster_api_key';
-
-export function getStoredApiKey(): string {
-  try {
-    return localStorage.getItem(API_KEY_STORAGE) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function setStoredApiKey(key: string): void {
-  try {
-    if (key.trim()) {
-      localStorage.setItem(API_KEY_STORAGE, key.trim());
-    } else {
-      localStorage.removeItem(API_KEY_STORAGE);
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
 
 export class ApiError extends Error {
   status: number;
@@ -54,15 +35,15 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  const apiKey = getStoredApiKey();
-  if (apiKey) {
-    headers.set('X-API-Key', apiKey);
-  }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const resp = await fetch(`/api${path}`, { ...init, headers });
+  const resp = await fetch(`/api${path}`, {
+    ...init,
+    credentials: 'same-origin',
+    headers,
+  });
   if (resp.status === 204) {
     return undefined as T;
   }
@@ -79,13 +60,46 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   authStatus: () => request<AuthStatusResponse>('/auth/status'),
 
+  login: (password: string) =>
+    request<{ ok: boolean }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+
+  changePassword: (payload: { current_password?: string; new_password: string }) =>
+    request<{ ok: boolean }>('/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   getSetup: () =>
     request<{ setup_completed: boolean; defaults: SettingsPublic }>('/setup'),
 
   completeSetup: (payload: CompleteSetupPayload) =>
-    request<SettingsPublic>('/setup/complete', {
+    request<CompleteSetupResponse>('/setup/complete', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  listApiKeys: () => request<ApiKeyItem[]>('/keys'),
+
+  createApiKey: (payload: CreateApiKeyPayload) =>
+    request<CreatedApiKeyResponse>('/keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateApiKey: (id: string, payload: UpdateApiKeyPayload) =>
+    request<ApiKeyItem>(`/keys/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteApiKey: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 
   getStats: () => request<DashboardStats>('/stats'),
@@ -151,26 +165,6 @@ export const api = {
       `/devices/${encodeURIComponent(id)}/test-webhook`,
       { method: 'POST' },
     ),
-
-  listInbound: (params: {
-    device_id?: string;
-    status?: string;
-    search?: string;
-    limit?: number;
-    offset?: number;
-  }) => {
-    const sp = new URLSearchParams();
-    if (params.device_id) sp.set('device_id', params.device_id);
-    if (params.status && params.status !== 'all') sp.set('status', params.status);
-    if (params.search) sp.set('search', params.search);
-    if (params.limit != null) sp.set('limit', String(params.limit));
-    if (params.offset != null) sp.set('offset', String(params.offset));
-    const qs = sp.toString();
-    return request<PaginatedInboundMessages>(`/inbound${qs ? `?${qs}` : ''}`);
-  },
-
-  retryInboundWebhook: (id: number) =>
-    request<InboundMessage>(`/inbound/${id}/retry-webhook`, { method: 'POST' }),
 
   listMessages: (params: {
     status?: string;
@@ -254,9 +248,7 @@ export function subscribeEvents(
   onEvent: (ev: LiveEvent) => void,
   onConnectionChange?: (connected: boolean) => void,
 ): () => void {
-  const key = getStoredApiKey();
-  const url = key ? `/api/events?api_key=${encodeURIComponent(key)}` : '/api/events';
-  const es = new EventSource(url);
+  const es = new EventSource('/api/events');
 
   es.onopen = () => onConnectionChange?.(true);
   es.onerror = () => onConnectionChange?.(false);

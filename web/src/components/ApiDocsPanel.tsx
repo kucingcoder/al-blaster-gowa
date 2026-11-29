@@ -19,7 +19,7 @@ export function ApiDocsPanel({ devices, settings, notify }: ApiDocsPanelProps) {
   );
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:16969';
-  const effectiveKey = sampleKey.trim() || (settings?.has_api_key ? '<API_KEY>' : '');
+  const effectiveKey = sampleKey.trim() || '<API_KEY>';
 
   const copyText = async (text: string, label = 'Snippet') => {
     try {
@@ -265,7 +265,7 @@ echo json_encode(['ok' => true]);`;
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder={settings?.has_api_key ? '<API_KEY>' : 'Mode lokal terbuka'}
+              placeholder="Tempel token alb_... dari menu API Keys"
               value={sampleKey}
               onChange={(e) => setSampleKey(e.target.value)}
             />
@@ -303,24 +303,24 @@ echo json_encode(['ok' => true]);`;
           {section === 'auth' ? (
             <section className="card form-stack">
               <div>
-                <h2 className="card-title">Autentikasi &amp; Hak Akses (Master vs Device API Key)</h2>
+                <h2 className="card-title">Autentikasi REST API (Multi API Keys &amp; Pemisahan Login Web)</h2>
                 <p className="card-subtitle">
-                  Setiap request ke endpoint terproteksi wajib menyertakan salah satu header berikut (atau query <code>?api_key=</code> untuk EventSource SSE):
+                  Login Dashboard Web memakai <strong>Password Admin</strong> (<code>POST /api/auth/login</code> dengan session cookie), sedangkan seluruh integrasi sistem eksternal memakai <strong>API Key</strong> (dapat dibuat banyak di menu <strong>API Keys</strong>) melalui header:
                 </p>
               </div>
-              <pre className="code-block">{`X-API-Key: ${effectiveKey || '<MASTER_OR_DEVICE_API_KEY>'}\n# atau\nAuthorization: Bearer ${effectiveKey || '<MASTER_OR_DEVICE_API_KEY>'}`}</pre>
+              <pre className="code-block">{`X-API-Key: ${effectiveKey}\n# atau\nAuthorization: Bearer ${effectiveKey}`}</pre>
 
               <div className="two-col-grid">
                 <div style={{ border: '1px solid var(--border)', borderRadius: '12px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
-                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>1. Master API Key</strong>
+                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>1. Full API Key (Master)</strong>
                   <p className="hint" style={{ margin: 0 }}>
-                    Diatur saat First Setup / tab Pengaturan. Mengakses seluruh perangkat, statistik, pengaturan global, campaign, dan manajemen pairing QR.
+                    Mengakses seluruh perangkat WA, campaign, pairing QR, webhook test, dan statistik via REST API. Tidak dapat dipakai untuk masuk Dashboard Web maupun mengubah/menghapus API Key lain.
                   </p>
                 </div>
                 <div style={{ border: '1px solid var(--border)', borderRadius: '12px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
-                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>2. Device API Key (Per Akun WA)</strong>
+                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>2. Scoped API Key (1 atau Banyak Akun WA)</strong>
                   <p className="hint" style={{ margin: 0 }}>
-                    Diatur per akun di tab <strong>Perangkat WA &rarr; API &amp; Webhook</strong>. Aplikasi klien otomatis terkunci hanya boleh mengirim &amp; membaca log/inbound untuk <strong>1 akun WA tersebut</strong>, dan tidak bisa pindah nomor maupun mengubah pengaturan sistem.
+                    Dibuat di menu <strong>API Keys</strong> (atau per-perangkat). Anda dapat mengunci 1 API Key hanya ke 1 nomor WA atau gabungan beberapa nomor WA tertentu, tanpa akses ke perangkat lain maupun pengaturan global.
                   </p>
                 </div>
               </div>
@@ -462,9 +462,9 @@ echo json_encode(['ok' => true]);`;
           {section === 'webhooks' ? (
             <section className="card form-stack">
               <div>
-                <h2 className="card-title">Webhook Pesan Masuk &amp; Verifikasi Keamanan</h2>
+                <h2 className="card-title">Webhook Forward Langsung (Tanpa Simpan Percakapan)</h2>
                 <p className="card-subtitle">
-                  Saat nomor WhatsApp menerima pesan, <code>al-blaster</code> mengirimkan HTTP <code>POST</code> JSON dengan retry otomatis (0 dtk, +2 dtk, +5 dtk). Setiap akun dapat memakai URL, API Key, dan Secret HMAC masing-masing.
+                  Saat nomor WhatsApp menerima pesan dan webhook aktif, <code>al-blaster</code> meneruskan HTTP <code>POST</code> JSON langsung dari memori (retry 0 dtk, +2 dtk, +5 dtk) tanpa menyimpan pesan atau riwayat chat di database. Setiap akun memakai URL, API Key, dan Secret HMAC masing-masing.
                 </p>
               </div>
 
@@ -522,7 +522,7 @@ Authorization: Bearer <WEBHOOK_API_KEY>     # sama seperti di atas`}</pre>
 
           {section === 'events' ? (
             <section className="card form-stack">
-              <h2 className="card-title">Monitoring Antrian, Pesan Masuk &amp; Live SSE</h2>
+              <h2 className="card-title">Monitoring Antrian Aktif &amp; Live SSE</h2>
               <div className="table-wrapper">
                 <table className="data-table">
                   <thead>
@@ -541,22 +541,12 @@ Authorization: Bearer <WEBHOOK_API_KEY>     # sama seperti di atas`}</pre>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/messages</td>
-                      <td>Daftar antrian &amp; riwayat kirim (<code>status</code>, <code>search</code>, <code>limit</code>, <code>offset</code>)</td>
-                    </tr>
-                    <tr>
-                      <td><span className="method-badge GET">GET</span></td>
-                      <td className="mono">/api/inbound</td>
-                      <td>Daftar pesan masuk + status pengiriman webhook per perangkat</td>
-                    </tr>
-                    <tr>
-                      <td><span className="method-badge POST">POST</span></td>
-                      <td className="mono">/api/inbound/{'{id}'}/retry-webhook</td>
-                      <td>Kirim ulang webhook untuk pesan masuk tertentu</td>
+                      <td>Daftar antrian aktif yang menunggu jeda anti-ban (pesan selesai dihapus otomatis; tanpa menyimpan isi pesan)</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/events</td>
-                      <td>Stream Server-Sent Events real-time (worker state, QR pairing, pesan masuk/keluar)</td>
+                      <td>Stream Server-Sent Events real-time (worker state, QR pairing, update status antrian)</td>
                     </tr>
                   </tbody>
                 </table>

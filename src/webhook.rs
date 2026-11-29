@@ -1,5 +1,6 @@
-use crate::db;
-use crate::models::{Device, InboundMessage, LiveEvent};
+use crate::anti_ban::current_date_in_tz;
+use crate::db::{self, StatOutcome};
+use crate::models::{Device, LiveEvent};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
@@ -49,7 +50,7 @@ pub fn validate_webhook_url(url: &str) -> Result<String, String> {
 }
 
 /// Extract normalized message type, readable text/caption preview, and structured fields
-/// from a decrypted WhatsApp protobuf message.
+/// strictly in memory (never persisted to disk).
 pub fn extract_inbound_summary(msg: &wa::Message) -> (&'static str, String, Option<String>) {
     let base = msg.get_base_message();
     let text = msg.text_content().map(str::trim).filter(|s| !s.is_empty());
@@ -95,8 +96,9 @@ pub fn extract_inbound_summary(msg: &wa::Message) -> (&'static str, String, Opti
     ("other", "[Pesan Non-Teks]".to_string(), None)
 }
 
-/// Persist decrypted inbound WhatsApp messages and spawn secure webhook delivery for each qualifying message.
-pub async fn handle_inbound_batch(
+/// Forward incoming WhatsApp messages directly to configured device webhook in RAM without saving
+/// any message content or conversation history to SQLite.
+pub async fn forward_inbound_batch(
     pool: SqlitePool,
     http: reqwest::Client,
     events_tx: broadcast::Sender<LiveEvent>,
@@ -110,18 +112,21 @@ pub async fn handle_inbound_batch(
     {
         Ok(d) => d,
         Err(err) => {
-            warn!("Gagal membaca data device '{device_id}' untuk pesan masuk: {err}");
+            warn!("Gagal membaca konfigurasi device '{device_id}' untuk forward webhook: {err}");
             return;
         }
     };
     let Some(device) = device else {
         return;
     };
+    if !device.webhook_enabled || device.webhook_url.trim().is_empty() {
+        return;
+    }
 
-    let timeout_sec = db::get_settings(&pool)
+    let (timeout_sec, timezone) = db::get_settings(&pool)
         .await
-        .map(|s| s.webhook_timeout_sec.clamp(3, 60))
-        .unwrap_or(15);
+        .map(|s| (s.webhook_timeout_sec.clamp(3, 60), s.timezone))
+        .unwrap_or_else(|_| (15, "Asia/Jakarta".to_string()));
 
     for inbound in batch.iter() {
         let info = &inbound.info;
@@ -153,7 +158,7 @@ pub async fn handle_inbound_batch(
         let msg_ts = info.timestamp.to_rfc3339();
         let wa_message_id = info.id.to_string();
 
-        let payload = json!({
+        let payload_json = json!({
             "event": "message.received",
             "device_id": device.id,
             "device_phone": device.phone_number,
@@ -173,69 +178,26 @@ pub async fn handle_inbound_batch(
                 "caption": caption,
                 "timestamp": msg_ts,
             }
+        })
+        .to_string();
+
+        let pool_c = pool.clone();
+        let http_c = http.clone();
+        let tx_c = events_tx.clone();
+        let dev_c = device.clone();
+        let tz_c = timezone.clone();
+        tokio::spawn(async move {
+            deliver_ephemeral_with_retries(
+                &pool_c,
+                &http_c,
+                &tx_c,
+                &dev_c,
+                &tz_c,
+                payload_json,
+                timeout_sec,
+            )
+            .await;
         });
-        let payload_json = payload.to_string();
-
-        let initial_wh_status = if device.webhook_enabled && !device.webhook_url.is_empty() {
-            "pending"
-        } else {
-            "not_configured"
-        };
-
-        let row: InboundMessage = match sqlx::query_as(
-            r#"
-            INSERT INTO inbound_messages (
-                device_id, wa_message_id, chat_jid, sender_jid, sender_phone,
-                push_name, is_group, is_from_me, message_type, text_body,
-                payload_json, webhook_status, received_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING *
-            "#,
-        )
-        .bind(&device.id)
-        .bind(&wa_message_id)
-        .bind(&chat_jid)
-        .bind(&sender_jid)
-        .bind(&sender_phone)
-        .bind(&info.push_name)
-        .bind(info.source.is_group)
-        .bind(info.source.is_from_me)
-        .bind(msg_type)
-        .bind(&text_body)
-        .bind(&payload_json)
-        .bind(initial_wh_status)
-        .bind(&received_at)
-        .fetch_one(&pool)
-        .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                warn!("Gagal menyimpan inbound message '{}': {err}", device.id);
-                continue;
-            }
-        };
-
-        // Trim old inbound rows beyond latest 1000 to keep SQLite compact
-        let _ = sqlx::query(
-            "DELETE FROM inbound_messages WHERE id NOT IN (SELECT id FROM inbound_messages ORDER BY id DESC LIMIT 1000)",
-        )
-        .execute(&pool)
-        .await;
-
-        let _ = events_tx.send(LiveEvent::InboundReceived {
-            inbound: row.clone(),
-        });
-
-        if device.webhook_enabled && !device.webhook_url.is_empty() {
-            let pool_c = pool.clone();
-            let http_c = http.clone();
-            let tx_c = events_tx.clone();
-            let dev_c = device.clone();
-            tokio::spawn(async move {
-                deliver_inbound_with_retries(&pool_c, &http_c, &tx_c, &dev_c, row.id, &payload_json, timeout_sec)
-                    .await;
-            });
-        }
     }
 }
 
@@ -260,7 +222,10 @@ pub async fn send_webhook_once(
         .post(url)
         .timeout(std::time::Duration::from_secs(timeout_sec.clamp(3, 60) as u64))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::USER_AGENT, concat!("al-blaster/", env!("CARGO_PKG_VERSION")))
+        .header(
+            reqwest::header::USER_AGENT,
+            concat!("al-blaster/", env!("CARGO_PKG_VERSION")),
+        )
         .header("X-Webhook-Event", event_name)
         .header("X-Webhook-Device-Id", device_id)
         .header("X-Webhook-Timestamp", &ts);
@@ -306,24 +271,23 @@ pub async fn send_webhook_once(
     }
 }
 
-pub async fn deliver_inbound_with_retries(
+async fn deliver_ephemeral_with_retries(
     pool: &SqlitePool,
     http: &reqwest::Client,
     events_tx: &broadcast::Sender<LiveEvent>,
     device: &Device,
-    inbound_id: i64,
-    payload_json: &str,
+    timezone: &str,
+    payload_json: String,
     timeout_sec: i64,
 ) {
     let delays = [0u64, 2, 5];
-    let mut attempts = 0i64;
-    let mut final_res: Result<u16, (Option<u16>, String)> = Err((None, "Unknown error".to_string()));
+    let mut final_res: Result<u16, (Option<u16>, String)> =
+        Err((None, "Unknown error".to_string()));
 
     for delay_sec in delays {
         if delay_sec > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(delay_sec)).await;
         }
-        attempts += 1;
         final_res = send_webhook_once(
             http,
             timeout_sec,
@@ -332,43 +296,28 @@ pub async fn deliver_inbound_with_retries(
             &device.webhook_api_key,
             &device.webhook_secret,
             "message.received",
-            payload_json,
+            &payload_json,
         )
         .await;
 
         match &final_res {
             Ok(_) => break,
             Err((Some(code), _)) if (400..500).contains(code) && *code != 408 && *code != 429 => {
-                // Do not retry permanent 4xx errors other than timeout/rate-limit
                 break;
             }
             Err(_) => {}
         }
     }
+    drop(payload_json);
 
-    let now_str = Utc::now().to_rfc3339();
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let stat_date = current_date_in_tz(timezone, now);
+
     match final_res {
         Ok(code) => {
             let status_summary = format!("OK ({code})");
             let _ = sqlx::query(
-                r#"
-                UPDATE inbound_messages
-                SET webhook_status = 'delivered',
-                    webhook_attempts = ?,
-                    webhook_http_status = ?,
-                    webhook_error = NULL,
-                    delivered_at = ?
-                WHERE id = ?
-                "#,
-            )
-            .bind(attempts)
-            .bind(code as i64)
-            .bind(&now_str)
-            .bind(inbound_id)
-            .execute(pool)
-            .await;
-
-            let _ = sqlx::query(
                 "UPDATE devices SET webhook_last_status = ?, webhook_last_at = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&status_summary)
@@ -378,31 +327,19 @@ pub async fn deliver_inbound_with_retries(
             .execute(pool)
             .await;
 
-            info!(
-                "Webhook pesan masuk #{} device '{}' terkirim (HTTP {})",
-                inbound_id, device.id, code
-            );
+            let _ = db::record_daily_stat(
+                pool,
+                &stat_date,
+                &device.id,
+                StatOutcome::WebhookForwarded,
+            )
+            .await;
+
+            info!("Webhook forward device '{}' terkirim (HTTP {})", device.id, code);
         }
-        Err((code_opt, err_msg)) => {
+        Err((_code_opt, err_msg)) => {
             let status_summary = format!("Gagal: {err_msg}");
             let _ = sqlx::query(
-                r#"
-                UPDATE inbound_messages
-                SET webhook_status = 'failed',
-                    webhook_attempts = ?,
-                    webhook_http_status = ?,
-                    webhook_error = ?
-                WHERE id = ?
-                "#,
-            )
-            .bind(attempts)
-            .bind(code_opt.map(|c| c as i64))
-            .bind(&err_msg)
-            .bind(inbound_id)
-            .execute(pool)
-            .await;
-
-            let _ = sqlx::query(
                 "UPDATE devices SET webhook_last_status = ?, webhook_last_at = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&status_summary)
@@ -410,6 +347,14 @@ pub async fn deliver_inbound_with_retries(
             .bind(&now_str)
             .bind(&device.id)
             .execute(pool)
+            .await;
+
+            let _ = db::record_daily_stat(
+                pool,
+                &stat_date,
+                &device.id,
+                StatOutcome::WebhookFailed,
+            )
             .await;
 
             if let Ok(log) = db::insert_activity_log(
@@ -417,7 +362,7 @@ pub async fn deliver_inbound_with_retries(
                 "warn",
                 "webhook",
                 Some(&device.id),
-                &format!("Gagal meneruskan pesan masuk #{inbound_id} ke webhook: {err_msg}"),
+                &format!("Forward webhook perangkat '{}' gagal: {err_msg}", device.id),
                 None,
             )
             .await
@@ -427,13 +372,6 @@ pub async fn deliver_inbound_with_retries(
         }
     }
 
-    if let Ok(updated) = sqlx::query_as::<_, InboundMessage>("SELECT * FROM inbound_messages WHERE id = ?")
-        .bind(inbound_id)
-        .fetch_one(pool)
-        .await
-    {
-        let _ = events_tx.send(LiveEvent::InboundReceived { inbound: updated });
-    }
     let _ = events_tx.send(LiveEvent::DevicesChanged);
 }
 

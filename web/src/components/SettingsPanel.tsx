@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, setStoredApiKey } from '../api';
+import { api } from '../api';
 import type { SettingsPublic } from '../types';
 
 interface SettingsPanelProps {
@@ -12,8 +12,6 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
   const [waDeviceName, setWaDeviceName] = useState('al-blaster');
   const [webhookTimeoutSec, setWebhookTimeoutSec] = useState(15);
   const [defaultDev, setDefaultDev] = useState('');
-  const [apiKeyInput, setApiKeyInput] = useState('');
-  const [clearApiKey, setClearApiKey] = useState(false);
   const [countryCode, setCountryCode] = useState('62');
   const [delayMinMs, setDelayMinMs] = useState(4000);
   const [delayMaxMs, setDelayMaxMs] = useState(12000);
@@ -30,6 +28,13 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
   const [checkNumber, setCheckNumber] = useState(false);
   const [maxRetries, setMaxRetries] = useState(3);
   const [autoPauseThreshold, setAutoPauseThreshold] = useState(5);
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [savingPwd, setSavingPwd] = useState(false);
 
   const [saving, setSaving] = useState(false);
 
@@ -54,7 +59,6 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     setCheckNumber(settings.check_number_before_send);
     setMaxRetries(settings.max_retries);
     setAutoPauseThreshold(settings.auto_pause_error_threshold);
-    setClearApiKey(false);
   }, [settings]);
 
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -70,8 +74,6 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         wa_device_name: waDeviceName.trim(),
         webhook_timeout_sec: Number(webhookTimeoutSec),
         gowa_default_device_id: defaultDev.trim(),
-        api_key: !clearApiKey ? apiKeyInput.trim() || undefined : undefined,
-        clear_api_key: clearApiKey || undefined,
         default_country_code: countryCode.trim(),
         delay_min_ms: Number(delayMinMs),
         delay_max_ms: Number(delayMaxMs),
@@ -89,13 +91,6 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         max_retries: Number(maxRetries),
         auto_pause_error_threshold: Number(autoPauseThreshold),
       });
-      if (clearApiKey) {
-        setStoredApiKey('');
-        setClearApiKey(false);
-      } else if (apiKeyInput.trim()) {
-        setStoredApiKey(apiKeyInput.trim());
-        setApiKeyInput('');
-      }
       notify('success', 'Pengaturan disimpan', 'Semua konfigurasi tersimpan permanen di database.');
       onSaved();
     } catch (err) {
@@ -105,12 +100,37 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     }
   };
 
-  const generateRandomKey = () => {
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const key = 'alb_master_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    setApiKeyInput(key);
-    setClearApiKey(false);
+  const handlePasswordChange = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!e.currentTarget.checkValidity()) {
+      e.currentTarget.querySelector<HTMLElement>(':invalid')?.focus();
+      return;
+    }
+    if (newPassword.length < 6) {
+      notify('error', 'Password baru minimal 6 karakter');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      notify('error', 'Konfirmasi password baru tidak sama');
+      return;
+    }
+
+    setSavingPwd(true);
+    try {
+      await api.changePassword({
+        current_password: settings?.has_admin_password ? currentPassword : undefined,
+        new_password: newPassword,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      notify('success', 'Password dashboard diperbarui');
+      onSaved();
+    } catch (err) {
+      notify('error', 'Gagal mengubah password', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingPwd(false);
+    }
   };
 
   return (
@@ -194,54 +214,14 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
           <section className="card form-stack">
             <div>
-              <h2 className="card-title">Keamanan Dashboard &amp; Master API Key</h2>
+              <h2 className="card-title">Akses REST API Multi-Key</h2>
               <p className="card-subtitle">
-                Lindungi dashboard dan seluruh endpoint admin. Untuk akses terisolasi per 1 nomor WA, atur <strong>Device API Key</strong> di menu Perangkat WA.
+                Kunci API sekarang dikelola di menu <strong>API Keys</strong> (mendukung banyak kunci dengan hak akses penuh atau terbatas per akun WA).
               </p>
             </div>
-
-            <div className="field">
-              <label htmlFor="st-api-key">
-                Master API Key{' '}
-                {clearApiKey
-                  ? '(akan dihapus saat disimpan)'
-                  : settings?.has_api_key
-                    ? '(aktif)'
-                    : '(belum diatur — mode lokal terbuka)'}
-              </label>
-              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-                <input
-                  id="st-api-key"
-                  type="text"
-                  className="mono"
-                  style={{ flex: 1, minInlineSize: '200px' }}
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder={settings?.has_api_key ? 'Isi hanya jika ingin mengganti Master API Key' : 'Opsional'}
-                  value={apiKeyInput}
-                  onChange={(e) => {
-                    setApiKeyInput(e.target.value);
-                    if (e.target.value) setClearApiKey(false);
-                  }}
-                />
-                <button type="button" className="btn" onClick={generateRandomKey}>
-                  Generate
-                </button>
-                {settings?.has_api_key ? (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => {
-                      setApiKeyInput('');
-                      setClearApiKey(true);
-                    }}
-                  >
-                    Nonaktifkan Key
-                  </button>
-                ) : null}
-              </div>
-            </div>
+            <p className="hint" style={{ margin: 0 }}>
+              API Key hanya berlaku untuk autentikasi REST API (<code>X-API-Key</code> / <code>Authorization: Bearer</code>) dan tidak dapat digunakan untuk login Dashboard Web.
+            </p>
           </section>
         </div>
 
@@ -433,6 +413,89 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
           </button>
         </section>
       </form>
+
+      <section className="card form-stack">
+        <div>
+          <h2 className="card-title">Password Admin Dashboard Web</h2>
+          <p className="card-subtitle">
+            {settings?.has_admin_password
+              ? 'Ubah password untuk masuk ke halaman admin Dashboard Web.'
+              : 'Belum ada password dashboard! Segera buat password untuk mengunci akses Dashboard Web.'}
+          </p>
+        </div>
+
+        <form className="form-stack" onSubmit={handlePasswordChange} noValidate>
+          <div className="form-grid">
+            {settings?.has_admin_password ? (
+              <div className="field">
+                <label htmlFor="st-cur-pwd">Password Saat Ini</label>
+                <div className="password-row">
+                  <input
+                    id="st-cur-pwd"
+                    type={showCurrentPwd ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-pressed={showCurrentPwd}
+                    onClick={() => setShowCurrentPwd((v) => !v)}
+                  >
+                    {showCurrentPwd ? 'Sembunyi' : 'Lihat'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="field">
+              <label htmlFor="st-new-pwd">Password Dashboard Baru</label>
+              <div className="password-row">
+                <input
+                  id="st-new-pwd"
+                  type={showNewPwd ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={6}
+                  maxLength={128}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-pressed={showNewPwd}
+                  onClick={() => setShowNewPwd((v) => !v)}
+                >
+                  {showNewPwd ? 'Sembunyi' : 'Lihat'}
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="st-cnf-pwd">Ulangi Password Baru</label>
+              <input
+                id="st-cnf-pwd"
+                type={showNewPwd ? 'text' : 'password'}
+                autoComplete="new-password"
+                minLength={6}
+                maxLength={128}
+                required
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+            <button type="submit" className="btn btn-primary" disabled={savingPwd}>
+              {savingPwd ? 'Memperbarui Password...' : 'Simpan Password Dashboard'}
+            </button>
+          </div>
+        </form>
+      </section>
     </div>
   );
 }

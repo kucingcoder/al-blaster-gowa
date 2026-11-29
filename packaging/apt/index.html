@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#285bac" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#091326" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="./favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+    <title>al-blaster APT Repository</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f0f5fa, #091326);
+        --surface: light-dark(#ffffff, #101d35);
+        --surface-alt: light-dark(#f5f8fd, #162645);
+        --border: light-dark(#dbe5f1, #213457);
+        --text: light-dark(#0f2246, #eef4fc);
+        --text-muted: light-dark(#4c5f7d, #9ab0d1);
+        --accent: light-dark(#285bac, #2a63bd);
+        --accent-wave: #4cbfdd;
+        --accent-soft: light-dark(#e6f4fc, #152e4a);
+        --accent-text: light-dark(#1d4b94, #67d3ee);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-block-size: 100dvh;
+        font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+        display: grid;
+        place-items: center;
+        padding: clamp(1rem, 4vw, 2.5rem);
+      }
+      main {
+        inline-size: 100%;
+        max-inline-size: 760px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: clamp(1.35rem, 3vw, 2.25rem);
+        box-shadow: 0 12px 32px rgba(9, 19, 38, 0.14);
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 0.9rem;
+        margin-block-end: 1.25rem;
+      }
+      .logo {
+        inline-size: 52px;
+        block-size: 52px;
+        border-radius: 50%;
+        object-fit: cover;
+        background: #132953;
+        flex-shrink: 0;
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.5rem;
+        line-height: 1.2;
+      }
+      .subtitle {
+        margin: 0.2rem 0 0;
+        color: var(--text-muted);
+        font-size: 0.95rem;
+      }
+      h2 {
+        font-size: 1.05rem;
+        margin: 1.5rem 0 0.5rem;
+      }
+      pre {
+        margin: 0;
+        padding: 0.9rem 1rem;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface-alt);
+        overflow-x: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.88rem;
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        margin-block-start: 1.5rem;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.45rem 0.85rem;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        text-decoration: none;
+        font-size: 0.86rem;
+        font-weight: 600;
+      }
+      .pill:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="header">
+        <picture>
+          <source srcset="./logo-128.webp" type="image/webp" />
+          <img src="./logo-128.png" alt="Logo al-blaster" width="52" height="52" class="logo" />
+        </picture>
+        <div>
+          <h1>al-blaster APT Repository</h1>
+          <p class="subtitle">Pure-Rust WhatsApp Gateway, Smart Anti-Ban Scheduler &amp; Blaster (Debian / Ubuntu)</p>
+        </div>
+      </div>
+
+      <h2>1. Instalasi Otomatis (curl + sh)</h2>
+      <pre><code>curl -fsSL https://kucingcoder.github.io/al-blaster-gowa/install.sh | sudo sh</code></pre>
+
+      <h2>2. Update di Masa Depan via APT</h2>
+      <pre><code>sudo apt-get update &amp;&amp; sudo apt-get upgrade</code></pre>
+
+      <h2>3. Buka Dashboard Setup Wizard</h2>
+      <p style="margin: 0.25rem 0 0; color: var(--text-muted); font-size: 0.93rem;">
+        Setelah terpasang, service <code>al-blaster.service</code> berjalan otomatis pada port <code>16969</code>.
+        Buka <code>http://&lt;IP-SERVER&gt;:16969</code> untuk menyelesaikan Setup Wizard lewat browser.
+      </p>
+
+      <div class="links">
+        <a class="pill" href="./install.sh">install.sh</a>
+        <a class="pill" href="./apt/al-blaster.gpg">GPG Key (.gpg)</a>
+        <a class="pill" href="./apt/dists/stable/Release">APT Release</a>
+        <a class="pill" href="https://github.com/kucingcoder/al-blaster-gowa">GitHub Repository</a>
+        <a class="pill" href="https://github.com/kucingcoder/al-blaster-gowa/releases">Releases</a>
+      </div>
+    </main>
+  </body>
+</html>

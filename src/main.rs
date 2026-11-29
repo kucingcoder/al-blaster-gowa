@@ -1,4 +1,5 @@
 mod anti_ban;
+mod auth;
 mod config;
 mod db;
 mod error;
@@ -42,26 +43,60 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::with_parts(pool, native_gw.clone(), wake, events_tx);
 
     let bootstrap_gw = Arc::clone(&native_gw);
-    tokio::spawn(async move {
+    let bootstrap_handle = tokio::spawn(async move {
         bootstrap_gw.bootstrap_existing_sessions().await;
     });
-    tokio::spawn(worker::run_dispatcher(state.clone()));
+    let dispatcher_handle = tokio::spawn(worker::run_dispatcher(state.clone()));
 
     let app = routes::build_router(state.clone());
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = TcpListener::bind(addr).await?;
     info!("al-blaster pure-Rust WhatsApp gateway listening on http://{addr}");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let shutdown_started = Arc::new(tokio::sync::Notify::new());
+    let notify_shutdown = Arc::clone(&shutdown_started);
+    let shutdown_state = state.clone();
 
+    let server = std::future::IntoFuture::into_future(
+        axum::serve(listener, app).with_graceful_shutdown(async move {
+            wait_for_os_signal().await;
+            info!("Shutting down al-blaster gracefully");
+            shutdown_state.trigger_shutdown();
+            notify_shutdown.notify_waiters();
+
+            tokio::spawn(async {
+                wait_for_os_signal().await;
+                tracing::warn!("Sinyal penghentian kedua diterima, keluar paksa...");
+                std::process::exit(130);
+            });
+        }),
+    );
+
+    tokio::pin!(server);
+    let server_res = tokio::select! {
+        res = &mut server => Some(res),
+        _ = async {
+            shutdown_started.notified().await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        } => {
+            tracing::warn!("HTTP server drain melebihi batas 2 dtk, melanjutkan penutupan...");
+            None
+        }
+    };
+    if let Some(res) = server_res {
+        res?;
+    }
+
+    bootstrap_handle.abort();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), dispatcher_handle).await;
     state.wa.shutdown_all().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), state.pool.close()).await;
+    info!("al-blaster stopped cleanly");
 
     Ok(())
 }
 
-async fn shutdown_signal() {
+async fn wait_for_os_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -82,7 +117,6 @@ async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
-    info!("Shutting down al-blaster gracefully");
 }
 
 fn load_env() {

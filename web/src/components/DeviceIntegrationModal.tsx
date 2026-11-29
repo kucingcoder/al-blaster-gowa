@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api';
-import type { Device } from '../types';
+import type { ApiKeyItem, CreatedApiKeyResponse, Device } from '../types';
 
 interface DeviceIntegrationModalProps {
   device: Device | null;
+  apiKeys: ApiKeyItem[];
   onClose: () => void;
   onSaved: () => void;
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
@@ -11,6 +12,7 @@ interface DeviceIntegrationModalProps {
 
 export function DeviceIntegrationModal({
   device,
+  apiKeys,
   onClose,
   onSaved,
   notify,
@@ -24,11 +26,13 @@ export function DeviceIntegrationModal({
   const [webhookSecret, setWebhookSecret] = useState('');
   const [includeGroups, setIncludeGroups] = useState(true);
   const [includeFromMe, setIncludeFromMe] = useState(false);
-  const [deviceApiKey, setDeviceApiKey] = useState('');
 
   const [clearWebhookApiKey, setClearWebhookApiKey] = useState(false);
   const [clearWebhookSecret, setClearWebhookSecret] = useState(false);
-  const [clearDeviceApiKey, setClearDeviceApiKey] = useState(false);
+
+  const [newKeyName, setNewKeyName] = useState('');
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [createdKey, setCreatedKey] = useState<CreatedApiKeyResponse | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -53,10 +57,10 @@ export function DeviceIntegrationModal({
     setWebhookSecret('');
     setIncludeGroups(device.webhook_include_groups);
     setIncludeFromMe(device.webhook_include_from_me);
-    setDeviceApiKey('');
     setClearWebhookApiKey(false);
     setClearWebhookSecret(false);
-    setClearDeviceApiKey(false);
+    setNewKeyName(`API ${device.label || device.id}`);
+    setCreatedKey(null);
     setTestResult(null);
   }, [device]);
 
@@ -96,16 +100,37 @@ export function DeviceIntegrationModal({
         clear_webhook_secret: clearWebhookSecret || undefined,
         webhook_include_groups: includeGroups,
         webhook_include_from_me: includeFromMe,
-        device_api_key: deviceApiKey.trim() || undefined,
-        clear_device_api_key: clearDeviceApiKey || undefined,
       });
-      notify('success', 'Konfigurasi Webhook & API Key disimpan');
+      notify('success', 'Konfigurasi Webhook disimpan');
       onSaved();
       onClose();
     } catch (err) {
       notify('error', 'Gagal menyimpan konfigurasi', err instanceof Error ? err.message : undefined);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCreateDeviceKey = async () => {
+    if (!device) return;
+    if (!newKeyName.trim()) {
+      notify('error', 'Nama API Key wajib diisi');
+      return;
+    }
+    setCreatingKey(true);
+    try {
+      const created = await api.createApiKey({
+        name: newKeyName.trim(),
+        role: 'scoped',
+        allowed_device_ids: [device.id],
+      });
+      setCreatedKey(created);
+      notify('success', 'API Key perangkat dibuat', 'Salin token sekarang sebelum menutup dialog.');
+      onSaved();
+    } catch (err) {
+      notify('error', 'Gagal membuat API Key', err instanceof Error ? err.message : undefined);
+    } finally {
+      setCreatingKey(false);
     }
   };
 
@@ -159,9 +184,9 @@ export function DeviceIntegrationModal({
         <form onSubmit={handleSave} noValidate>
           <div className="dialog-body form-stack">
             <fieldset className="form-stack">
-              <legend>1. Webhook Pesan Masuk (al-blaster &rarr; Web API Anda)</legend>
+              <legend>1. Webhook Forward Langsung (Tanpa Simpan Pesan)</legend>
               <p className="hint" style={{ margin: 0 }}>
-                Setiap pesan WhatsApp yang masuk ke nomor <strong>{device.phone_number || device.id}</strong> akan diteruskan secara real-time via HTTP POST ke endpoint Anda.
+                Setiap pesan masuk ke nomor <strong>{device.phone_number || device.id}</strong> diteruskan real-time via HTTP POST langsung dari memori ke endpoint Anda — tidak pernah disimpan di database.
               </p>
 
               <div className="checkbox-row">
@@ -341,71 +366,78 @@ export function DeviceIntegrationModal({
             </fieldset>
 
             <fieldset className="form-stack">
-              <legend>2. Device API Key (Web API Anda &rarr; Akun WA Ini)</legend>
+              <legend>2. API Key Khusus Akun WA Ini (Web API Anda &rarr; Akun WA Ini)</legend>
               <p className="hint" style={{ margin: 0 }}>
-                Opsional: kunci khusus yang hanya mengizinkan aplikasi mengirim/membaca pesan milik perangkat <strong>{device.id}</strong> (otomatis terkunci ke nomor ini, tanpa akses ke perangkat lain maupun pengaturan global).
+                Buat atau lihat API Key yang diizinkan mengakses perangkat <strong>{device.label || device.id}</strong>. Anda juga dapat membuat kunci lintas beberapa nomor di menu <strong>API Keys</strong>.
               </p>
 
-              <div className="field">
-                <label htmlFor="di-dev-key">
-                  Device API Key{' '}
-                  {device.has_device_api_key && !clearDeviceApiKey
-                    ? `(aktif: ${device.device_api_key_hint ?? '••••'})`
-                    : '(belum diatur)'}
-                </label>
-                <div style={{ display: 'flex', gap: '0.45rem' }}>
-                  <input
-                    id="di-dev-key"
-                    type="text"
-                    className="mono"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    placeholder={
-                      device.has_device_api_key && !clearDeviceApiKey
-                        ? 'Isi hanya jika ingin mengganti kunci'
-                        : 'Klik Generate untuk membuat API Key perangkat'
-                    }
-                    value={deviceApiKey}
-                    onChange={(e) => {
-                      setDeviceApiKey(e.target.value);
-                      if (e.target.value) setClearDeviceApiKey(false);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      setDeviceApiKey(genToken(`alb_${device.id}_`));
-                      setClearDeviceApiKey(false);
-                    }}
-                  >
-                    Generate
-                  </button>
-                  {device.has_device_api_key ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() => {
-                        setDeviceApiKey('');
-                        setClearDeviceApiKey(true);
-                      }}
-                    >
-                      Cabut Kunci
-                    </button>
-                  ) : null}
-                </div>
+              {(() => {
+                const scopedKeys = apiKeys.filter(
+                  (k) => k.role === 'scoped' && k.allowed_device_ids.includes(device.id),
+                );
+                return scopedKeys.length > 0 ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    {scopedKeys.map((k) => (
+                      <span
+                        key={k.id}
+                        className={`status-pill ${k.enabled ? 'ok' : 'danger'}`}
+                      >
+                        {k.name} (<code className="mono">{k.key_prefix}</code>)
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="hint">Belum ada API Key khusus untuk akun WA ini.</span>
+                );
+              })()}
+
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <input
+                  id="di-new-key-name"
+                  type="text"
+                  aria-label="Nama API Key baru untuk akun ini"
+                  style={{ flex: 1, minInlineSize: '180px' }}
+                  maxLength={80}
+                  placeholder={`Contoh: Bot ${device.label || device.id}`}
+                  value={newKeyName}
+                  onChange={(e) => setNewKeyName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={creatingKey}
+                  onClick={() => void handleCreateDeviceKey()}
+                >
+                  {creatingKey ? 'Membuat...' : '+ Buat API Key Perangkat'}
+                </button>
               </div>
 
-              <div>
-                <div className="hint" style={{ marginBottom: '0.3rem' }}>
-                  Contoh request kirim menggunakan Device API Key ini:
-                </div>
-                <pre className="code-block">{`curl -X POST ${origin}/api/messages \\
+              {createdKey ? (
+                <div className="secret-reveal-banner">
+                  <strong style={{ fontSize: '0.88rem' }}>
+                    API Key Baru ({createdKey.key.name}) — hanya ditampilkan sekali:
+                  </strong>
+                  <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <code className="mono" style={{ flex: 1, wordBreak: 'break-all', fontSize: '0.82rem' }}>
+                      {createdKey.raw_key}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(createdKey.raw_key);
+                        notify('success', 'API Key disalin');
+                      }}
+                    >
+                      Salin
+                    </button>
+                  </div>
+                  <pre className="code-block" style={{ margin: 0 }}>{`curl -X POST ${origin}/api/messages \\
   -H "Content-Type: application/json" \\
-  -H "X-API-Key: ${deviceApiKey.trim() || '<DEVICE_API_KEY>'}" \\
+  -H "X-API-Key: ${createdKey.raw_key}" \\
   -d '{"phone": "081234567890", "message": "Halo dari ${device.label || device.id}"}'`}</pre>
-              </div>
+                </div>
+              ) : null}
             </fieldset>
           </div>
 

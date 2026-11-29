@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, setStoredApiKey } from '../api';
-import type { SettingsPublic } from '../types';
+import { api } from '../api';
+import type { CreatedApiKeyResponse, SettingsPublic } from '../types';
+import { BrandLogo } from './BrandLogo';
 
 interface SetupWizardProps {
   defaults: SettingsPublic | null;
-  onCompleted: (firstDeviceCreated: boolean) => void;
+  onCompleted: (result: {
+    firstDeviceCreated: boolean;
+    initialApiKey: CreatedApiKeyResponse | null;
+  }) => void;
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
@@ -63,8 +67,11 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
   const [countryCode, setCountryCode] = useState(defaults?.default_country_code || '62');
   const [timezone, setTimezone] = useState(defaults?.timezone || 'Asia/Jakarta');
 
-  const [protectDashboard, setProtectDashboard] = useState(true);
-  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+
   const [preset, setPreset] = useState<AntiBanPreset>('balanced');
   const [activeHoursEnabled, setActiveHoursEnabled] = useState(true);
   const [hourStart, setHourStart] = useState('08:00');
@@ -75,6 +82,9 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
   const [firstDevLabel, setFirstDevLabel] = useState('WA Utama');
   const [firstDevId, setFirstDevId] = useState('wa-utama');
   const [firstDevPhone, setFirstDevPhone] = useState('');
+
+  const [createFirstApiKey, setCreateFirstApiKey] = useState(true);
+  const [firstApiKeyName, setFirstApiKeyName] = useState('Backend Utama');
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -88,14 +98,6 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
   useEffect(() => {
     headingRef.current?.focus();
   }, [step]);
-
-  const generateMasterKey = () => {
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const key = 'alb_master_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    setApiKeyInput(key);
-    setProtectDashboard(true);
-  };
 
   const handleNextFromStep1 = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -112,25 +114,39 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
 
   const handleNextFromStep2 = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (protectDashboard && !apiKeyInput.trim()) {
-      generateMasterKey();
+    if (!e.currentTarget.checkValidity()) {
+      e.currentTarget.querySelector<HTMLElement>(':invalid')?.focus();
+      return;
+    }
+    if (adminPassword.length < 6) {
+      notify('error', 'Password dashboard minimal 6 karakter');
+      return;
+    }
+    if (adminPassword !== confirmPassword) {
+      notify('error', 'Konfirmasi password tidak sama dengan password baru');
+      return;
     }
     setStep(3);
   };
 
   const handleFinish = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (adminPassword.length < 6 || adminPassword !== confirmPassword) {
+      notify('error', 'Periksa kembali password dashboard di Langkah 2');
+      setStep(2);
+      return;
+    }
+
     setSubmitting(true);
     const chosen = PRESETS[preset];
-    const finalApiKey = protectDashboard ? apiKeyInput.trim() : '';
 
     try {
-      await api.completeSetup({
+      const setupRes = await api.completeSetup({
+        admin_password: adminPassword,
         wa_device_name: waDeviceName.trim(),
         default_country_code: countryCode.trim(),
         timezone: timezone.trim(),
-        api_key: finalApiKey || undefined,
-        clear_api_key: !finalApiKey,
+        initial_api_key_name: createFirstApiKey ? firstApiKeyName.trim() || undefined : undefined,
         delay_min_ms: chosen.delayMin,
         delay_max_ms: chosen.delayMax,
         batch_size: chosen.batchSize,
@@ -142,12 +158,6 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
         active_hour_end: hourEnd,
         simulate_typing: simulateTyping,
       });
-
-      if (finalApiKey) {
-        setStoredApiKey(finalApiKey);
-      } else {
-        setStoredApiKey('');
-      }
 
       let deviceCreated = false;
       if (addFirstDevice) {
@@ -163,11 +173,16 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
       notify(
         'success',
         'Setup awal selesai',
-        deviceCreated
-          ? 'Silakan scan QR Code / Pairing Code untuk menautkan akun WA pertama.'
-          : 'Dashboard siap digunakan.',
+        setupRes.initial_api_key
+          ? 'Password dashboard aktif dan API Key pertama telah dibuat.'
+          : deviceCreated
+            ? 'Silakan scan QR Code / Pairing Code untuk menautkan akun WA pertama.'
+            : 'Dashboard siap digunakan.',
       );
-      onCompleted(deviceCreated);
+      onCompleted({
+        firstDeviceCreated: deviceCreated,
+        initialApiKey: setupRes.initial_api_key ?? null,
+      });
     } catch (err) {
       notify('error', 'Setup gagal disimpan', err instanceof Error ? err.message : undefined);
     } finally {
@@ -180,9 +195,7 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
       <main className="setup-card form-stack">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
           <div className="brand">
-            <div className="brand-mark" aria-hidden="true">
-              al
-            </div>
+            <BrandLogo size={44} />
             <div>
               <h1 style={{ margin: 0, fontSize: '1.2rem' }}>Selamat Datang di al-blaster</h1>
               <p className="card-subtitle">
@@ -199,65 +212,50 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
               className={`step-pill ${step === 1 ? 'active' : step > 1 ? 'done' : ''}`}
               aria-current={step === 1 ? 'step' : undefined}
             >
-              <strong>1.</strong> Identitas &amp; Lokal
+              <strong>1. Identitas Gateway</strong>
             </li>
             <li
               className={`step-pill ${step === 2 ? 'active' : step > 2 ? 'done' : ''}`}
               aria-current={step === 2 ? 'step' : undefined}
             >
-              <strong>2.</strong> Keamanan &amp; Anti-Ban
+              <strong>2. Password &amp; Anti-Ban</strong>
             </li>
             <li
               className={`step-pill ${step === 3 ? 'active' : ''}`}
               aria-current={step === 3 ? 'step' : undefined}
             >
-              <strong>3.</strong> Nomor WhatsApp
+              <strong>3. Akun WA &amp; API Key</strong>
             </li>
           </ol>
         </nav>
 
         {step === 1 ? (
-          <form className="form-stack" onSubmit={handleNextFromStep1}>
+          <form className="form-stack" onSubmit={handleNextFromStep1} noValidate>
             <h2 ref={headingRef} tabIndex={-1} className="card-title" style={{ marginTop: '0.25rem' }}>
-              Langkah 1: Identitas Gateway &amp; Zona Waktu
+              Langkah 1: Identitas Gateway &amp; Format Nomor
             </h2>
-            <p className="card-subtitle" style={{ marginTop: '-0.6rem' }}>
-              Semua pengaturan ini dapat diubah kapan saja melalui halaman Pengaturan di website.
-            </p>
-
-            <div className="field">
-              <label htmlFor="setup-devname">
-                Nama Perangkat di WhatsApp HP <span aria-hidden="true">*</span>
-              </label>
-              <span id="setup-devname-hint" className="hint">
-                Ditampilkan pada menu <em>Perangkat Tertaut</em> di aplikasi WhatsApp (mis. Server Kantor, al-blaster).
-              </span>
-              <input
-                id="setup-devname"
-                name="wa_device_name"
-                type="text"
-                required
-                maxLength={64}
-                aria-describedby="setup-devname-hint"
-                enterKeyHint="next"
-                value={waDeviceName}
-                onChange={(e) => setWaDeviceName(e.target.value)}
-              />
-            </div>
-
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="setup-cc">
-                  Kode Negara Default <span aria-hidden="true">*</span>
-                </label>
-                <span className="hint">Konversi otomatis awalan 08xx (Indonesia: 62)</span>
+                <label htmlFor="setup-name">Nama Perangkat di WhatsApp HP</label>
+                <span className="hint">Muncul di menu Perangkat Tertaut WhatsApp Anda</span>
+                <input
+                  id="setup-name"
+                  type="text"
+                  required
+                  maxLength={64}
+                  value={waDeviceName}
+                  onChange={(e) => setWaDeviceName(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="setup-cc">Kode Negara Default</label>
+                <span className="hint">Misal 62 untuk mengonversi 08xx ke 628xx</span>
                 <input
                   id="setup-cc"
-                  name="default_country_code"
                   type="text"
                   inputMode="numeric"
                   required
-                  pattern="\d{1,4}"
                   value={countryCode}
                   onChange={(e) => setCountryCode(e.target.value)}
                 />
@@ -265,73 +263,95 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
 
               <div className="field">
                 <label htmlFor="setup-tz">Zona Waktu (IANA)</label>
-                <span className="hint">Acuan jam kirim aktif &amp; reset kuota harian</span>
+                <span className="hint">Dipakai untuk jadwal jam aktif &amp; kuota harian</span>
                 <select
                   id="setup-tz"
-                  name="timezone"
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
                 >
                   <option value="Asia/Jakarta">Asia/Jakarta (WIB)</option>
                   <option value="Asia/Makassar">Asia/Makassar (WITA)</option>
                   <option value="Asia/Jayapura">Asia/Jayapura (WIT)</option>
+                  <option value="Asia/Singapore">Asia/Singapore</option>
                   <option value="UTC">UTC</option>
                 </select>
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
               <button type="submit" className="btn btn-primary">
-                Lanjut ke Keamanan &amp; Anti-Ban &rarr;
+                Lanjut ke Password Dashboard &rarr;
               </button>
             </div>
           </form>
         ) : null}
 
         {step === 2 ? (
-          <form className="form-stack" onSubmit={handleNextFromStep2}>
+          <form className="form-stack" onSubmit={handleNextFromStep2} noValidate>
             <h2 ref={headingRef} tabIndex={-1} className="card-title" style={{ marginTop: '0.25rem' }}>
-              Langkah 2: Keamanan Akses &amp; Profil Anti-Ban
+              Langkah 2: Buat Password Login Dashboard &amp; Profil Anti-Ban
             </h2>
 
             <fieldset className="form-stack">
-              <legend>Master API Key (Akses Admin &amp; REST API)</legend>
-              <div className="checkbox-row">
-                <input
-                  id="setup-protect"
-                  type="checkbox"
-                  checked={protectDashboard}
-                  onChange={(e) => setProtectDashboard(e.target.checked)}
-                />
-                <label htmlFor="setup-protect">
-                  Aktifkan Master API Key untuk melindungi Dashboard dan seluruh endpoint API
-                </label>
-              </div>
+              <legend>Password Admin Dashboard Web</legend>
+              <p className="hint" style={{ margin: 0 }}>
+                Password ini khusus digunakan untuk masuk ke Dashboard Web. Akses integrasi REST API menggunakan{' '}
+                <strong>API Key</strong> terpisah yang bisa dibuat lebih dari satu di menu API Keys.
+              </p>
 
-              {protectDashboard ? (
+              <div className="form-grid">
                 <div className="field">
-                  <label htmlFor="setup-apikey">Master API Key</label>
-                  <span className="hint">
-                    Otomatis disimpan di browser ini setelah setup selesai. Salin jika dibutuhkan di aplikasi lain.
-                  </span>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <label htmlFor="setup-pwd">Password Dashboard Baru</label>
+                  <span className="hint">Minimal 6 karakter (disarankan kombinasi huruf &amp; angka)</span>
+                  <div className="password-row">
                     <input
-                      id="setup-apikey"
-                      type="text"
-                      className="mono"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      placeholder="Klik Generate atau ketik kunci rahasia..."
-                      value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
+                      id="setup-pwd"
+                      type={showPwd ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      minLength={6}
+                      maxLength={128}
+                      required
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
                     />
-                    <button type="button" className="btn" onClick={generateMasterKey}>
-                      Generate
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-pressed={showPwd}
+                      aria-label={showPwd ? 'Sembunyikan password' : 'Tampilkan password'}
+                      onClick={() => setShowPwd((v) => !v)}
+                    >
+                      {showPwd ? 'Sembunyi' : 'Lihat'}
                     </button>
                   </div>
                 </div>
-              ) : null}
+
+                <div className="field">
+                  <label htmlFor="setup-pwd2">Ulangi Password Dashboard</label>
+                  <span className="hint">Pastikan kedua password sama persis</span>
+                  <div className="password-row">
+                    <input
+                      id="setup-pwd2"
+                      type={showConfirmPwd ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      minLength={6}
+                      maxLength={128}
+                      required
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-pressed={showConfirmPwd}
+                      aria-label={showConfirmPwd ? 'Sembunyikan konfirmasi password' : 'Tampilkan konfirmasi password'}
+                      onClick={() => setShowConfirmPwd((v) => !v)}
+                    >
+                      {showConfirmPwd ? 'Sembunyi' : 'Lihat'}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </fieldset>
 
             <fieldset className="form-stack">
@@ -404,7 +424,7 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
                 &larr; Kembali
               </button>
               <button type="submit" className="btn btn-primary">
-                Lanjut ke Akun WhatsApp &rarr;
+                Lanjut ke Akun WA &amp; API Key &rarr;
               </button>
             </div>
           </form>
@@ -413,59 +433,90 @@ export function SetupWizard({ defaults, onCompleted, notify }: SetupWizardProps)
         {step === 3 ? (
           <form className="form-stack" onSubmit={handleFinish}>
             <h2 ref={headingRef} tabIndex={-1} className="card-title" style={{ marginTop: '0.25rem' }}>
-              Langkah 3: Akun WhatsApp Pertama (Opsional)
+              Langkah 3: Akun WhatsApp &amp; API Key Awal (Opsional)
             </h2>
             <p className="card-subtitle" style={{ marginTop: '-0.6rem' }}>
-              Buat slot perangkat WhatsApp pertama agar siap langsung ditautkan lewat QR / Pairing Code setelah setup selesai.
+              Anda juga dapat menambah atau mengelola akun WA dan beberapa API Key kapan saja di dashboard.
             </p>
 
-            <div className="checkbox-row">
-              <input
-                id="setup-adddev"
-                type="checkbox"
-                checked={addFirstDevice}
-                onChange={(e) => setAddFirstDevice(e.target.checked)}
-              />
-              <label htmlFor="setup-adddev">Langsung buat perangkat WhatsApp pertama sekarang</label>
-            </div>
-
-            {addFirstDevice ? (
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="setup-dev-label">Nama / Label Akun WA</label>
-                  <input
-                    id="setup-dev-label"
-                    type="text"
-                    value={firstDevLabel}
-                    onChange={(e) => setFirstDevLabel(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="setup-dev-id">ID Perangkat</label>
-                  <input
-                    id="setup-dev-id"
-                    type="text"
-                    className="mono"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={firstDevId}
-                    onChange={(e) => setFirstDevId(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="setup-dev-phone">Nomor HP Pairing Code (opsional)</label>
-                  <span className="hint">Kosong = QR Code standar</span>
-                  <input
-                    id="setup-dev-phone"
-                    type="text"
-                    placeholder="081234567890"
-                    value={firstDevPhone}
-                    onChange={(e) => setFirstDevPhone(e.target.value)}
-                  />
-                </div>
+            <fieldset className="form-stack">
+              <legend>Akun WhatsApp Pertama</legend>
+              <div className="checkbox-row">
+                <input
+                  id="setup-adddev"
+                  type="checkbox"
+                  checked={addFirstDevice}
+                  onChange={(e) => setAddFirstDevice(e.target.checked)}
+                />
+                <label htmlFor="setup-adddev">Langsung buat perangkat WhatsApp pertama sekarang</label>
               </div>
-            ) : null}
+
+              {addFirstDevice ? (
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="setup-dev-label">Nama / Label Akun WA</label>
+                    <input
+                      id="setup-dev-label"
+                      type="text"
+                      value={firstDevLabel}
+                      onChange={(e) => setFirstDevLabel(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="setup-dev-id">ID Perangkat</label>
+                    <input
+                      id="setup-dev-id"
+                      type="text"
+                      className="mono"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={firstDevId}
+                      onChange={(e) => setFirstDevId(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="setup-dev-phone">Nomor HP Pairing Code (opsional)</label>
+                    <span className="hint">Kosong = QR Code standar</span>
+                    <input
+                      id="setup-dev-phone"
+                      type="text"
+                      placeholder="081234567890"
+                      value={firstDevPhone}
+                      onChange={(e) => setFirstDevPhone(e.target.value)}
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </fieldset>
+
+            <fieldset className="form-stack">
+              <legend>API Key Pertama untuk Integrasi REST API</legend>
+              <div className="checkbox-row">
+                <input
+                  id="setup-addkey"
+                  type="checkbox"
+                  checked={createFirstApiKey}
+                  onChange={(e) => setCreateFirstApiKey(e.target.checked)}
+                />
+                <label htmlFor="setup-addkey">
+                  Generate 1 API Key akses penuh (Full API) setelah setup selesai
+                </label>
+              </div>
+
+              {createFirstApiKey ? (
+                <div className="field">
+                  <label htmlFor="setup-key-name">Nama API Key</label>
+                  <input
+                    id="setup-key-name"
+                    type="text"
+                    maxLength={80}
+                    value={firstApiKeyName}
+                    onChange={(e) => setFirstApiKeyName(e.target.value)}
+                  />
+                </div>
+              ) : null}
+            </fieldset>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
               <button type="button" className="btn" onClick={() => setStep(2)}>

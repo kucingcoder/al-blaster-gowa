@@ -1,7 +1,8 @@
+use crate::auth;
 use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::models::{ActivityLog, Campaign, Device, Message, Settings};
-use chrono::Utc;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
@@ -195,52 +196,146 @@ pub async fn get_campaign(pool: &SqlitePool, id: &str) -> AppResult<Option<Campa
     Ok(row)
 }
 
-pub async fn refresh_campaign_counters(pool: &SqlitePool, campaign_id: &str) -> AppResult<()> {
-    let now = Utc::now().to_rfc3339();
+#[derive(Clone, Copy, Debug)]
+pub enum StatOutcome {
+    Sent,
+    Failed,
+    Skipped,
+    WebhookForwarded,
+    WebhookFailed,
+}
 
-    let (total, sent, failed, cancelled, remaining): (i64, i64, i64, i64, i64) = sqlx::query_as(
+pub async fn record_daily_stat(
+    pool: &SqlitePool,
+    stat_date: &str,
+    device_id: &str,
+    outcome: StatOutcome,
+) -> AppResult<()> {
+    let (s, f, k, wf, wfail) = match outcome {
+        StatOutcome::Sent => (1i64, 0, 0, 0, 0),
+        StatOutcome::Failed => (0, 1i64, 0, 0, 0),
+        StatOutcome::Skipped => (0, 0, 1i64, 0, 0),
+        StatOutcome::WebhookForwarded => (0, 0, 0, 1i64, 0),
+        StatOutcome::WebhookFailed => (0, 0, 0, 0, 1i64),
+    };
+    sqlx::query(
         r#"
-        SELECT
-            COUNT(*) AS total,
-            COALESCE(SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END), 0) AS sent,
-            COALESCE(SUM(CASE WHEN status IN ('failed', 'skipped') THEN 1 ELSE 0 END), 0) AS failed,
-            COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled,
-            COALESCE(SUM(CASE WHEN status IN ('queued', 'processing') THEN 1 ELSE 0 END), 0) AS remaining
-        FROM messages
-        WHERE campaign_id = ?
+        INSERT INTO daily_stats (
+            stat_date, device_id, sent_count, failed_count, skipped_count,
+            webhook_forwarded_count, webhook_failed_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(stat_date, device_id) DO UPDATE SET
+            sent_count = daily_stats.sent_count + excluded.sent_count,
+            failed_count = daily_stats.failed_count + excluded.failed_count,
+            skipped_count = daily_stats.skipped_count + excluded.skipped_count,
+            webhook_forwarded_count = daily_stats.webhook_forwarded_count + excluded.webhook_forwarded_count,
+            webhook_failed_count = daily_stats.webhook_failed_count + excluded.webhook_failed_count
         "#,
     )
-    .bind(campaign_id)
-    .fetch_one(pool)
+    .bind(stat_date)
+    .bind(device_id)
+    .bind(s)
+    .bind(f)
+    .bind(k)
+    .bind(wf)
+    .bind(wfail)
+    .execute(pool)
     .await?;
+    Ok(())
+}
+
+pub async fn store_idempotency_key(pool: &SqlitePool, raw_key: Option<&str>) -> AppResult<()> {
+    let Some(trimmed) = raw_key.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let key_hash = auth::sha256_hex(trimmed);
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let expires_iso = (now + Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+    let _ = sqlx::query("DELETE FROM idempotency_cache WHERE expires_at <= ?")
+        .bind(&now_iso)
+        .execute(pool)
+        .await;
+
+    sqlx::query(
+        r#"
+        INSERT INTO idempotency_cache (key_hash, expires_at)
+        VALUES (?, ?)
+        ON CONFLICT(key_hash) DO UPDATE SET expires_at = excluded.expires_at
+        "#,
+    )
+    .bind(&key_hash)
+    .bind(&expires_iso)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn has_idempotency_key(pool: &SqlitePool, raw_key: &str) -> AppResult<bool> {
+    let key_hash = auth::sha256_hex(raw_key.trim());
+    let expires_at: Option<String> = sqlx::query_scalar(
+        "SELECT expires_at FROM idempotency_cache WHERE key_hash = ?",
+    )
+    .bind(&key_hash)
+    .fetch_optional(pool)
+    .await?;
+    let Some(exp) = expires_at else {
+        return Ok(false);
+    };
+    Ok(DateTime::parse_from_rfc3339(&exp)
+        .map(|dt| dt > Utc::now())
+        .unwrap_or(false))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CampaignOutcome {
+    Sent,
+    Failed,
+    Cancelled,
+}
+
+pub async fn record_campaign_finish(
+    pool: &SqlitePool,
+    campaign_id: &str,
+    outcome: CampaignOutcome,
+    delta: i64,
+) -> AppResult<()> {
+    let now = Utc::now().to_rfc3339();
+    let (s, f, c) = match outcome {
+        CampaignOutcome::Sent => (delta, 0, 0),
+        CampaignOutcome::Failed => (0, delta, 0),
+        CampaignOutcome::Cancelled => (0, 0, delta),
+    };
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE campaign_id = ?")
+            .bind(campaign_id)
+            .fetch_one(pool)
+            .await?;
 
     sqlx::query(
         r#"
         UPDATE campaigns
-        SET total_count = ?,
-            sent_count = ?,
-            failed_count = ?,
-            cancelled_count = ?,
+        SET sent_count = sent_count + ?,
+            failed_count = failed_count + ?,
+            cancelled_count = cancelled_count + ?,
             status = CASE
                 WHEN status = 'cancelled' THEN 'cancelled'
-                WHEN ? = 0 AND ? > 0 THEN 'completed'
+                WHEN ? = 0 AND total_count > 0 THEN 'completed'
                 ELSE status
             END,
             updated_at = ?
         WHERE id = ?
         "#,
     )
-    .bind(total)
-    .bind(sent)
-    .bind(failed)
-    .bind(cancelled)
+    .bind(s)
+    .bind(f)
+    .bind(c)
     .bind(remaining)
-    .bind(total)
     .bind(&now)
     .bind(campaign_id)
     .execute(pool)
     .await?;
-
     Ok(())
 }
 

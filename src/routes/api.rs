@@ -1,25 +1,30 @@
 use crate::anti_ban::{check_active_hours, current_date_in_tz, normalize_recipient};
+use crate::auth;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    ActivityLog, BulkEnqueueRequest, Campaign, CompleteSetupRequest, CreateCampaignRequest,
-    CreateDeviceRequest, DailyStatPoint, DashboardStats, Device, DevicePublic,
-    EnqueueMessageRequest, InboundFilterQuery, InboundMessage, LiveEvent, Message,
-    MessageFilterQuery, PairCodeRequest, PairingSnapshot, QueueCounts, Settings, SettingsPublic,
+    ActivityLog, ApiKeyPublic, ApiKeyRecord, BulkEnqueueRequest, Campaign, ChangePasswordRequest,
+    CompleteSetupRequest, CreateApiKeyRequest, CreateCampaignRequest, CreateDeviceRequest,
+    DailyStatAggregate, DailyStatPoint, DashboardStats, Device, DevicePublic,
+    EnqueueMessageRequest, LiveEvent, LoginRequest, Message, MessageFilterQuery, PairCodeRequest,
+    PairingSnapshot, QueueCounts, Settings, SettingsPublic, UpdateApiKeyRequest,
     UpdateDeviceRequest, UpdateSettingsRequest,
 };
-use crate::routes::{AuthContext, AuthRole, extract_candidate_api_key, require_master};
+use crate::routes::{
+    AuthContext, AuthRole, has_valid_web_session, require_full_access, require_web_admin,
+};
 use crate::worker::{AppState, sync_devices_runtime};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::sse::{Event, KeepAlive, Sse},
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::stream::Stream;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::QueryBuilder;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
@@ -39,19 +44,23 @@ pub struct HealthResponse {
 #[derive(Serialize)]
 pub struct AuthStatusResponse {
     pub setup_completed: bool,
-    pub auth_required: bool,
-    pub authorized: bool,
-    pub access_scope: &'static str,
-    pub scoped_device_id: Option<String>,
+    pub password_required: bool,
+    pub authenticated: bool,
     pub wa_device_name: String,
+    pub api_keys_count: i64,
 }
 
 #[derive(Serialize)]
-pub struct PaginatedInboundMessages {
-    pub items: Vec<InboundMessage>,
-    pub total: i64,
-    pub limit: i64,
-    pub offset: i64,
+pub struct CreatedApiKeyResponse {
+    pub key: ApiKeyPublic,
+    pub raw_key: String,
+}
+
+#[derive(Serialize)]
+pub struct CompleteSetupResponse {
+    #[serde(flatten)]
+    pub settings: SettingsPublic,
+    pub initial_api_key: Option<CreatedApiKeyResponse>,
 }
 
 #[derive(Serialize)]
@@ -98,43 +107,180 @@ pub async fn auth_status(
     headers: HeaderMap,
 ) -> AppResult<Json<AuthStatusResponse>> {
     let settings = db::get_settings(&state.pool).await?;
-    let auth_required = !settings.api_key.is_empty();
-    let candidate = extract_candidate_api_key(&headers, None);
-
-    let (authorized, access_scope, scoped_device_id) = match candidate {
-        Some(ref key) if !settings.api_key.is_empty() && constant_time_eq(key, &settings.api_key) => {
-            (true, "master", None)
-        }
-        Some(ref key) => {
-            let scoped_id: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM devices WHERE device_api_key != '' AND device_api_key = ?",
-            )
-            .bind(key)
-            .fetch_optional(&state.pool)
+    let password_required = !settings.admin_password_hash.is_empty();
+    let api_keys_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM api_keys WHERE enabled = 1")
+            .fetch_one(&state.pool)
             .await?;
-            if let Some(did) = scoped_id {
-                (true, "device", Some(did))
-            } else {
-                (!auth_required, if !auth_required { "open" } else { "none" }, None)
-            }
-        }
-        None => {
-            if !auth_required {
-                (true, "open", None)
-            } else {
-                (false, "none", None)
-            }
-        }
+
+    // Dashboard session relies strictly on the HttpOnly password session cookie — never API keys.
+    let authenticated = if !settings.setup_completed {
+        false
+    } else if !password_required {
+        true
+    } else {
+        has_valid_web_session(&state.pool, &headers).await?
     };
 
     Ok(Json(AuthStatusResponse {
         setup_completed: settings.setup_completed,
-        auth_required,
-        authorized,
-        access_scope,
-        scoped_device_id,
+        password_required,
+        authenticated,
         wa_device_name: settings.wa_device_name,
+        api_keys_count,
     }))
+}
+
+async fn issue_session_cookie_headers(
+    pool: &sqlx::SqlitePool,
+    req_headers: &HeaderMap,
+) -> AppResult<HeaderMap> {
+    let raw_token = auth::generate_random_token("", 32);
+    let token_hash = auth::sha256_hex(&raw_token);
+    let now = Utc::now();
+    let created_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let expires_at = (now + Duration::seconds(auth::SESSION_TTL_SECS))
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let user_agent = req_headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(180).collect::<String>())
+        .unwrap_or_default();
+
+    let _ = sqlx::query("DELETE FROM web_sessions WHERE expires_at <= ?")
+        .bind(&created_at)
+        .execute(pool)
+        .await;
+
+    sqlx::query(
+        "INSERT INTO web_sessions (token_hash, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?)",
+    )
+    .bind(&token_hash)
+    .bind(&created_at)
+    .bind(&expires_at)
+    .bind(&user_agent)
+    .execute(pool)
+    .await?;
+
+    let cookie_val = auth::build_session_cookie(
+        &raw_token,
+        auth::SESSION_TTL_SECS,
+        auth::is_https_request(req_headers),
+    );
+    let mut out = HeaderMap::new();
+    let header_val = HeaderValue::from_str(&cookie_val)
+        .map_err(|e| AppError::Internal(format!("Header cookie tidak valid: {e}")))?;
+    out.insert(header::SET_COOKIE, header_val);
+    Ok(out)
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> AppResult<(HeaderMap, Json<Value>)> {
+    let settings = db::get_settings(&state.pool).await?;
+    if !settings.setup_completed {
+        return Err(AppError::Conflict(
+            "Setup awal belum diselesaikan — buka halaman setup terlebih dahulu".to_string(),
+        ));
+    }
+    if settings.admin_password_hash.is_empty() {
+        return Err(AppError::Conflict(
+            "Password dashboard belum diatur di Pengaturan".to_string(),
+        ));
+    }
+    if !auth::verify_password(req.password, settings.admin_password_hash).await? {
+        return Err(AppError::Unauthorized(
+            "Password dashboard salah (API Key hanya digunakan untuk REST API, bukan login dashboard)"
+                .to_string(),
+        ));
+    }
+
+    let resp_headers = issue_session_cookie_headers(&state.pool, &headers).await?;
+    state
+        .log_activity("info", "auth", None, "Admin login ke Dashboard Web", None)
+        .await;
+    Ok((resp_headers, Json(json!({ "ok": true }))))
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<(HeaderMap, Json<Value>)> {
+    if let Some(raw_token) = auth::extract_session_cookie(&headers) {
+        let token_hash = auth::sha256_hex(&raw_token);
+        let _ = sqlx::query("DELETE FROM web_sessions WHERE token_hash = ?")
+            .bind(&token_hash)
+            .execute(&state.pool)
+            .await;
+    }
+
+    let cookie_val = auth::build_clear_session_cookie(auth::is_https_request(&headers));
+    let mut out = HeaderMap::new();
+    if let Ok(hv) = HeaderValue::from_str(&cookie_val) {
+        out.insert(header::SET_COOKIE, hv);
+    }
+    Ok((out, Json(json!({ "ok": true }))))
+}
+
+pub async fn change_password(
+    State(state): State<AppState>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    headers: HeaderMap,
+    Json(req): Json<ChangePasswordRequest>,
+) -> AppResult<Json<Value>> {
+    require_web_admin(&auth_ctx)?;
+    let mut s = db::get_settings(&state.pool).await?;
+
+    if !s.admin_password_hash.is_empty() {
+        let current = req.current_password.unwrap_or_default();
+        if !auth::verify_password(current, s.admin_password_hash.clone()).await? {
+            return Err(AppError::Unauthorized(
+                "Password saat ini tidak sesuai".to_string(),
+            ));
+        }
+    }
+
+    validate_admin_password(&req.new_password)?;
+    let new_hash = auth::hash_password(req.new_password).await?;
+    let now = Utc::now().to_rfc3339();
+    s.admin_password_hash = new_hash.clone();
+    s.updated_at = now.clone();
+
+    sqlx::query("UPDATE settings SET admin_password_hash = ?, updated_at = ? WHERE id = 1")
+        .bind(&new_hash)
+        .bind(&now)
+        .execute(&state.pool)
+        .await?;
+
+    if let Some(current_cookie) = auth::extract_session_cookie(&headers) {
+        let current_hash = auth::sha256_hex(&current_cookie);
+        let _ = sqlx::query("DELETE FROM web_sessions WHERE token_hash != ?")
+            .bind(&current_hash)
+            .execute(&state.pool)
+            .await;
+    }
+
+    state
+        .log_activity("info", "auth", None, "Password dashboard admin diperbarui", None)
+        .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn validate_admin_password(password: &str) -> AppResult<()> {
+    let char_len = password.chars().count();
+    if char_len < 6 {
+        return Err(AppError::BadRequest(
+            "Password dashboard minimal 6 karakter".to_string(),
+        ));
+    }
+    if char_len > 128 {
+        return Err(AppError::BadRequest(
+            "Password dashboard maksimal 128 karakter".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn get_setup(State(state): State<AppState>) -> AppResult<Json<Value>> {
@@ -150,8 +296,9 @@ pub async fn get_setup(State(state): State<AppState>) -> AppResult<Json<Value>> 
 
 pub async fn complete_setup(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<CompleteSetupRequest>,
-) -> AppResult<Json<SettingsPublic>> {
+) -> AppResult<(HeaderMap, Json<CompleteSetupResponse>)> {
     let mut s = db::get_settings(&state.pool).await?;
     if s.setup_completed {
         return Err(AppError::Conflict(
@@ -159,10 +306,13 @@ pub async fn complete_setup(
         ));
     }
 
+    validate_admin_password(&req.admin_password)?;
+    s.admin_password_hash = auth::hash_password(req.admin_password).await?;
+
     let update = UpdateSettingsRequest {
         gowa_default_device_id: req.gowa_default_device_id,
-        api_key: req.api_key,
-        clear_api_key: req.clear_api_key,
+        api_key: None,
+        clear_api_key: None,
         wa_device_name: req.wa_device_name,
         webhook_timeout_sec: req.webhook_timeout_sec,
         default_country_code: req.default_country_code,
@@ -185,52 +335,335 @@ pub async fn complete_setup(
     };
 
     apply_and_persist_settings(&state, &mut s, update, true).await?;
+
+    let initial_api_key = if let Some(key_name) = req
+        .initial_api_key_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(create_api_key_record(&state.pool, key_name, "master", vec![]).await?)
+    } else {
+        None
+    };
+
+    let resp_headers = issue_session_cookie_headers(&state.pool, &headers).await?;
     state
-        .log_activity("info", "setup", None, "Setup awal melalui Web UI selesai diterapkan", None)
+        .log_activity(
+            "info",
+            "setup",
+            None,
+            "Setup awal melalui Web UI selesai diterapkan (password dashboard aktif)",
+            None,
+        )
         .await;
     state.notify_worker();
 
-    Ok(Json(SettingsPublic::from(&s)))
+    Ok((
+        resp_headers,
+        Json(CompleteSetupResponse {
+            settings: SettingsPublic::from(&s),
+            initial_api_key,
+        }),
+    ))
 }
 
-pub fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
+pub async fn list_api_keys(
+    State(state): State<AppState>,
+    Extension(auth_ctx): Extension<AuthContext>,
+) -> AppResult<Json<Vec<ApiKeyPublic>>> {
+    require_web_admin(&auth_ctx)?;
+    let rows = sqlx::query_as::<_, ApiKeyRecord>(
+        "SELECT * FROM api_keys ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(rows.iter().map(ApiKeyPublic::from).collect()))
+}
+
+pub async fn create_api_key(
+    State(state): State<AppState>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Json(req): Json<CreateApiKeyRequest>,
+) -> AppResult<(StatusCode, Json<CreatedApiKeyResponse>)> {
+    require_web_admin(&auth_ctx)?;
+    let created = create_api_key_record(
+        &state.pool,
+        &req.name,
+        &req.role,
+        req.allowed_device_ids,
+    )
+    .await?;
+    state
+        .log_activity(
+            "info",
+            "api_keys",
+            None,
+            &format!(
+                "API Key baru dibuat: {} (role: {})",
+                created.key.name, created.key.role
+            ),
+            None,
+        )
+        .await;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+pub async fn update_api_key(
+    State(state): State<AppState>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateApiKeyRequest>,
+) -> AppResult<Json<ApiKeyPublic>> {
+    require_web_admin(&auth_ctx)?;
+    let existing = sqlx::query_as::<_, ApiKeyRecord>("SELECT * FROM api_keys WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("API Key '{id}' tidak ditemukan")))?;
+
+    let name = match req.name {
+        Some(n) => validate_api_key_name(&n)?,
+        None => existing.name.clone(),
+    };
+    let role = match req.role {
+        Some(r) => validate_api_key_role(&r)?,
+        None => existing.role.clone(),
+    };
+    let enabled = req.enabled.unwrap_or(existing.enabled);
+
+    let current_ids =
+        serde_json::from_str::<Vec<String>>(&existing.allowed_device_ids_json).unwrap_or_default();
+    let allowed_device_ids = if role == "master" {
+        Vec::new()
+    } else {
+        let raw_ids = req.allowed_device_ids.unwrap_or(current_ids);
+        normalize_allowed_device_ids(&state.pool, raw_ids).await?
+    };
+
+    let allowed_json = serde_json::to_string(&allowed_device_ids)
+        .map_err(|e| AppError::Internal(format!("Serialize allowed_device_ids gagal: {e}")))?;
+    let now = Utc::now().to_rfc3339();
+
+    let updated = sqlx::query_as::<_, ApiKeyRecord>(
+        r#"
+        UPDATE api_keys
+        SET name = ?, role = ?, allowed_device_ids_json = ?, enabled = ?, updated_at = ?
+        WHERE id = ?
+        RETURNING *
+        "#,
+    )
+    .bind(&name)
+    .bind(&role)
+    .bind(&allowed_json)
+    .bind(enabled)
+    .bind(&now)
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    state
+        .log_activity(
+            "info",
+            "api_keys",
+            None,
+            &format!("API Key diperbarui: {} (aktif: {})", updated.name, updated.enabled),
+            None,
+        )
+        .await;
+    Ok(Json(ApiKeyPublic::from(&updated)))
+}
+
+pub async fn delete_api_key(
+    State(state): State<AppState>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    require_web_admin(&auth_ctx)?;
+    let existing = sqlx::query_as::<_, ApiKeyRecord>("SELECT * FROM api_keys WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("API Key '{id}' tidak ditemukan")))?;
+
+    sqlx::query("DELETE FROM api_keys WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+
+    state
+        .log_activity(
+            "info",
+            "api_keys",
+            None,
+            &format!("API Key dicabut/dihapus: {}", existing.name),
+            None,
+        )
+        .await;
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+fn validate_api_key_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 80 {
+        return Err(AppError::BadRequest(
+            "Nama API Key harus antara 1 sampai 80 karakter".to_string(),
+        ));
     }
-    let mut diff = 0u8;
-    for (&x, &y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
+    Ok(trimmed.to_string())
+}
+
+fn validate_api_key_role(raw: &str) -> AppResult<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "master" | "scoped" => Ok(normalized),
+        _ => Err(AppError::BadRequest(
+            "Role API Key harus 'master' atau 'scoped'".to_string(),
+        )),
     }
-    diff == 0
+}
+
+async fn normalize_allowed_device_ids(
+    pool: &sqlx::SqlitePool,
+    raw_ids: Vec<String>,
+) -> AppResult<Vec<String>> {
+    let settings = db::get_settings(pool).await?;
+    let devices = db::list_devices(pool).await?;
+    let mut resolved = Vec::new();
+
+    for spec in raw_ids {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let dev = db::find_device_by_spec(&devices, trimmed, &settings.default_country_code)
+            .ok_or_else(|| {
+                AppError::BadRequest(format!("Perangkat '{trimmed}' tidak ditemukan"))
+            })?;
+        if !resolved.contains(&dev.id) {
+            resolved.push(dev.id.clone());
+        }
+    }
+
+    if resolved.is_empty() {
+        return Err(AppError::BadRequest(
+            "API Key bertipe 'scoped' wajib memilih minimal 1 akun WhatsApp".to_string(),
+        ));
+    }
+    Ok(resolved)
+}
+
+async fn create_api_key_record(
+    pool: &sqlx::SqlitePool,
+    raw_name: &str,
+    raw_role: &str,
+    raw_allowed_device_ids: Vec<String>,
+) -> AppResult<CreatedApiKeyResponse> {
+    let name = validate_api_key_name(raw_name)?;
+    let role = validate_api_key_role(raw_role)?;
+    let allowed_device_ids = if role == "master" {
+        Vec::new()
+    } else {
+        normalize_allowed_device_ids(pool, raw_allowed_device_ids).await?
+    };
+
+    let allowed_json = serde_json::to_string(&allowed_device_ids)
+        .map_err(|e| AppError::Internal(format!("Serialize allowed_device_ids gagal: {e}")))?;
+
+    let id = Uuid::new_v4().to_string();
+    let raw_key = auth::generate_random_token("alb_", 20);
+    let key_prefix = auth::mask_api_key_prefix(&raw_key);
+    let key_hash = auth::sha256_hex(&raw_key);
+    let now = Utc::now().to_rfc3339();
+
+    let rec = sqlx::query_as::<_, ApiKeyRecord>(
+        r#"
+        INSERT INTO api_keys (
+            id, name, key_prefix, key_hash, role, allowed_device_ids_json,
+            enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        RETURNING *
+        "#,
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(&key_prefix)
+    .bind(&key_hash)
+    .bind(&role)
+    .bind(&allowed_json)
+    .bind(&now)
+    .bind(&now)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(CreatedApiKeyResponse {
+        key: ApiKeyPublic::from(&rec),
+        raw_key,
+    })
 }
 
 pub async fn events_stream(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let rx = state.events_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
-        Ok(ev) => {
-            let json = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().data(json)))
-        }
-        Err(_) => None,
-    });
+    let mut shutdown_rx = state.subscribe_shutdown();
+    let stream = futures::StreamExt::take_until(
+        BroadcastStream::new(rx).filter_map(|item| match item {
+            Ok(ev) => {
+                let json = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                Some(Ok(Event::default().data(json)))
+            }
+            Err(_) => None,
+        }),
+        async move {
+            crate::worker::wait_for_shutdown(&mut shutdown_rx).await;
+        },
+    );
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+fn scoped_device_ids(auth: &AuthContext) -> Option<&[String]> {
+    match &auth.role {
+        AuthRole::WebAdmin | AuthRole::MasterApi => None,
+        AuthRole::ScopedApi(ids) => Some(ids.as_slice()),
+    }
+}
+
+fn push_in_list(qb: &mut QueryBuilder<'_, sqlx::Sqlite>, col: &str, ids: &[String]) {
+    if ids.is_empty() {
+        qb.push("1 = 0");
+        return;
+    }
+    qb.push(col).push(" IN (");
+    {
+        let mut sep = qb.separated(", ");
+        for id in ids {
+            sep.push_bind(id.clone());
+        }
+    }
+    qb.push(")");
+}
+
+fn push_message_scope_clause(qb: &mut QueryBuilder<'_, sqlx::Sqlite>, ids: &[String]) {
+    if ids.is_empty() {
+        qb.push("1 = 0");
+        return;
+    }
+    qb.push("(");
+    push_in_list(qb, "requested_device_id", ids);
+    qb.push(" OR ");
+    push_in_list(qb, "device_id_used", ids);
+    qb.push(")");
 }
 
 pub async fn get_stats(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<DashboardStats>> {
-    let scoped_dev = match &auth.role {
-        AuthRole::Master => None,
-        AuthRole::DeviceScoped(did) => Some(did.clone()),
-    };
+    let scoped_devs = scoped_device_ids(&auth);
     let settings = db::get_settings(&state.pool).await?;
     let now = Utc::now();
     let hours = check_active_hours(
@@ -241,125 +674,125 @@ pub async fn get_stats(
         now,
     );
 
-    let counts: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+    let mut active_qb = QueryBuilder::<sqlx::Sqlite>::new(
         r#"
         SELECT
             COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END), 0)
+            COALESCE(SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END), 0)
         FROM messages
-        WHERE (? IS NULL OR requested_device_id = ? OR device_id_used = ?)
         "#,
-    )
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .fetch_one(&state.pool)
-    .await?;
+    );
+    if let Some(ids) = scoped_devs {
+        active_qb.push(" WHERE ");
+        push_message_scope_clause(&mut active_qb, ids);
+    }
+    let (queued, processing): (i64, i64) = active_qb
+        .build_query_as()
+        .fetch_one(&state.pool)
+        .await?;
 
-    let (devices_total, devices_ready, sent_today): (i64, i64, i64) = sqlx::query_as(
+    let mut hist_qb = QueryBuilder::<sqlx::Sqlite>::new(
+        r#"
+        SELECT
+            COALESCE(SUM(sent_count), 0),
+            COALESCE(SUM(failed_count), 0),
+            COALESCE(SUM(skipped_count), 0)
+        FROM daily_stats
+        "#,
+    );
+    if let Some(ids) = scoped_devs {
+        hist_qb.push(" WHERE ");
+        push_in_list(&mut hist_qb, "device_id", ids);
+    }
+    let (hist_sent, hist_failed, hist_skipped): (i64, i64, i64) = hist_qb
+        .build_query_as()
+        .fetch_one(&state.pool)
+        .await?;
+
+    let mut dev_qb = QueryBuilder::<sqlx::Sqlite>::new(
         r#"
         SELECT
             COUNT(*),
             COALESCE(SUM(CASE WHEN enabled = 1 AND gowa_state != 'disconnected' THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(sent_today), 0)
         FROM devices
-        WHERE (? IS NULL OR id = ?)
         "#,
-    )
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .fetch_one(&state.pool)
-    .await?;
+    );
+    if let Some(ids) = scoped_devs {
+        dev_qb.push(" WHERE ");
+        push_in_list(&mut dev_qb, "id", ids);
+    }
+    let (devices_total, devices_ready, sent_today): (i64, i64, i64) = dev_qb
+        .build_query_as()
+        .fetch_one(&state.pool)
+        .await?;
 
-    let active_campaigns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM campaigns WHERE status IN ('running', 'paused') AND (? IS NULL OR requested_device_id = ?)",
-    )
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .fetch_one(&state.pool)
-    .await?;
+    let mut camp_qb = QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT COUNT(*) FROM campaigns WHERE status IN ('running', 'paused')",
+    );
+    if let Some(ids) = scoped_devs {
+        camp_qb.push(" AND ");
+        push_in_list(&mut camp_qb, "requested_device_id", ids);
+    }
+    let active_campaigns: i64 = camp_qb
+        .build_query_scalar()
+        .fetch_one(&state.pool)
+        .await?;
 
-    // Compute 7-day chart in configured timezone
     let tz: chrono_tz::Tz = settings
         .timezone
         .parse()
         .unwrap_or(chrono_tz::Tz::UTC);
     let local_today = now.with_timezone(&tz).date_naive();
-    let cutoff_utc = (now - Duration::days(8)).to_rfc3339();
+    let local_today_str = local_today.format("%Y-%m-%d").to_string();
+    let chart_start_str = (local_today - Duration::days(6)).format("%Y-%m-%d").to_string();
 
-    let recent_rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
+    let mut chart_qb = QueryBuilder::<sqlx::Sqlite>::new(
         r#"
-        SELECT status, sent_at, updated_at
-        FROM messages
-        WHERE status IN ('sent', 'failed', 'skipped')
-          AND updated_at >= ?
-          AND (? IS NULL OR requested_device_id = ? OR device_id_used = ?)
+        SELECT
+            stat_date,
+            COALESCE(SUM(sent_count), 0) AS sent_count,
+            COALESCE(SUM(failed_count), 0) AS failed_count,
+            COALESCE(SUM(skipped_count), 0) AS skipped_count,
+            COALESCE(SUM(webhook_forwarded_count), 0) AS webhook_forwarded_count,
+            COALESCE(SUM(webhook_failed_count), 0) AS webhook_failed_count
+        FROM daily_stats
+        WHERE stat_date >= 
         "#,
-    )
-    .bind(&cutoff_utc)
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .fetch_all(&state.pool)
-    .await?;
+    );
+    chart_qb.push_bind(&chart_start_str);
+    if let Some(ids) = scoped_devs {
+        chart_qb.push(" AND ");
+        push_in_list(&mut chart_qb, "device_id", ids);
+    }
+    chart_qb.push(" GROUP BY stat_date");
 
-    let mut day_sent: HashMap<chrono::NaiveDate, i64> = HashMap::new();
-    let mut day_failed: HashMap<chrono::NaiveDate, i64> = HashMap::new();
+    let stat_rows: Vec<DailyStatAggregate> = chart_qb
+        .build_query_as()
+        .fetch_all(&state.pool)
+        .await?;
 
-    for (status, sent_at, updated_at) in recent_rows {
-        let ts_raw = if status == "sent" {
-            sent_at.as_deref().unwrap_or(&updated_at)
-        } else {
-            &updated_at
-        };
-        if let Ok(dt) = DateTime::parse_from_rfc3339(ts_raw) {
-            let d = dt.with_timezone(&tz).date_naive();
-            if status == "sent" {
-                *day_sent.entry(d).or_insert(0) += 1;
-            } else {
-                *day_failed.entry(d).or_insert(0) += 1;
-            }
-        }
+    let mut by_date: HashMap<String, &DailyStatAggregate> = HashMap::new();
+    for row in &stat_rows {
+        by_date.insert(row.stat_date.clone(), row);
     }
 
     let mut daily_chart = Vec::with_capacity(7);
     for offset in (0..7).rev() {
         let d = local_today - Duration::days(offset);
+        let date_str = d.format("%Y-%m-%d").to_string();
+        let row = by_date.get(&date_str);
         daily_chart.push(DailyStatPoint {
-            date: d.format("%Y-%m-%d").to_string(),
+            date: date_str,
             label: d.format("%d %b").to_string(),
-            sent: *day_sent.get(&d).unwrap_or(&0),
-            failed: *day_failed.get(&d).unwrap_or(&0),
+            sent: row.map(|r| r.sent_count).unwrap_or(0),
+            failed: row.map(|r| r.failed_count + r.skipped_count).unwrap_or(0),
         });
     }
 
-    let today_start_utc = now
-        .with_timezone(&tz)
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|ndt| ndt.and_local_timezone(tz).single())
-        .map(|dt| dt.with_timezone(&Utc).to_rfc3339())
-        .unwrap_or_else(|| (now - Duration::hours(24)).to_rfc3339());
-
-    let (inbound_today, webhook_failed_today): (i64, i64) = sqlx::query_as(
-        r#"
-        SELECT
-            COUNT(*),
-            COALESCE(SUM(CASE WHEN webhook_status = 'failed' THEN 1 ELSE 0 END), 0)
-        FROM inbound_messages
-        WHERE received_at >= ?
-          AND (? IS NULL OR device_id = ?)
-        "#,
-    )
-    .bind(&today_start_utc)
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .fetch_one(&state.pool)
-    .await?;
+    let today_agg = by_date.get(&local_today_str);
+    let webhook_forwarded_today = today_agg.map(|r| r.webhook_forwarded_count).unwrap_or(0);
+    let webhook_failed_today = today_agg.map(|r| r.webhook_failed_count).unwrap_or(0);
 
     let mut worker = state.worker_snapshot.read().await.clone();
     worker.within_active_hours = hours.is_open;
@@ -367,19 +800,19 @@ pub async fn get_stats(
 
     Ok(Json(DashboardStats {
         counts: QueueCounts {
-            queued: counts.0,
-            processing: counts.1,
-            sent: counts.2,
-            failed: counts.3,
-            cancelled: counts.4,
-            skipped: counts.5,
+            queued,
+            processing,
+            sent: hist_sent,
+            failed: hist_failed,
+            cancelled: 0,
+            skipped: hist_skipped,
             sent_today,
         },
         worker,
         devices_total,
         devices_ready,
         active_campaigns,
-        inbound_today,
+        webhook_forwarded_today,
         webhook_failed_today,
         daily_chart,
         server_time: now.to_rfc3339(),
@@ -390,7 +823,7 @@ pub async fn get_settings(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<SettingsPublic>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let settings = db::get_settings(&state.pool).await?;
     Ok(Json(SettingsPublic::from(&settings)))
 }
@@ -400,7 +833,7 @@ pub async fn update_settings(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<UpdateSettingsRequest>,
 ) -> AppResult<Json<SettingsPublic>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let mut s = db::get_settings(&state.pool).await?;
     apply_and_persist_settings(&state, &mut s, req, false).await?;
 
@@ -554,7 +987,7 @@ async fn apply_and_persist_settings(
             high_priority_bypass_hours = ?, simulate_typing = ?,
             check_number_before_send = ?, max_retries = ?,
             auto_pause_error_threshold = ?, setup_completed = ?,
-            wa_device_name = ?, webhook_timeout_sec = ?, updated_at = ?
+            wa_device_name = ?, webhook_timeout_sec = ?, admin_password_hash = ?, updated_at = ?
         WHERE id = 1
         "#,
     )
@@ -580,6 +1013,7 @@ async fn apply_and_persist_settings(
     .bind(s.setup_completed)
     .bind(&s.wa_device_name)
     .bind(s.webhook_timeout_sec)
+    .bind(&s.admin_password_hash)
     .bind(&now)
     .execute(&state.pool)
     .await?;
@@ -598,11 +1032,11 @@ pub async fn list_devices(
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Vec<DevicePublic>>> {
     let devices = db::list_devices(&state.pool).await?;
-    let filtered: Vec<DevicePublic> = match &auth.role {
-        AuthRole::Master => devices.into_iter().map(DevicePublic::from).collect(),
-        AuthRole::DeviceScoped(did) => devices
+    let filtered: Vec<DevicePublic> = match scoped_device_ids(&auth) {
+        None => devices.into_iter().map(DevicePublic::from).collect(),
+        Some(ids) => devices
             .into_iter()
-            .filter(|d| &d.id == did)
+            .filter(|d| ids.iter().any(|allowed| allowed == &d.id))
             .map(DevicePublic::from)
             .collect(),
     };
@@ -613,7 +1047,7 @@ pub async fn sync_devices(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Vec<DevicePublic>>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let devices = sync_devices_runtime(&state)
         .await
         .map_err(AppError::CourierError)?;
@@ -635,7 +1069,7 @@ pub async fn create_device(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateDeviceRequest>,
 ) -> AppResult<(StatusCode, Json<DevicePublic>)> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(custom) => {
             if custom.len() > 64
@@ -770,10 +1204,21 @@ async fn ensure_unique_device_api_key(
         return Ok(());
     }
     let settings = db::get_settings(pool).await?;
-    if !settings.api_key.is_empty() && constant_time_eq(candidate, &settings.api_key) {
+    if !settings.api_key.is_empty() && auth::constant_time_eq(candidate, &settings.api_key) {
         return Err(AppError::Conflict(
             "Device API Key tidak boleh sama dengan Master API Key".to_string(),
         ));
+    }
+    let candidate_hash = auth::sha256_hex(candidate);
+    let dup_key: Option<String> =
+        sqlx::query_scalar("SELECT name FROM api_keys WHERE key_hash = ?")
+            .bind(&candidate_hash)
+            .fetch_optional(pool)
+            .await?;
+    if let Some(name) = dup_key {
+        return Err(AppError::Conflict(format!(
+            "API Key bentrok dengan kunci yang sudah ada '{name}'"
+        )));
     }
     let dup: Option<String> = sqlx::query_scalar(
         "SELECT id FROM devices WHERE device_api_key = ? AND id != ?",
@@ -803,7 +1248,7 @@ pub async fn connect_device(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<PairingSnapshot>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let _dev = ensure_device_exists(&state.pool, &id).await?;
     state
         .wa
@@ -833,7 +1278,7 @@ pub async fn disconnect_device(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let _dev = ensure_device_exists(&state.pool, &id).await?;
     state
         .wa
@@ -849,7 +1294,7 @@ pub async fn logout_device(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let _dev = ensure_device_exists(&state.pool, &id).await?;
     state
         .wa
@@ -865,7 +1310,7 @@ pub async fn delete_device(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let dev = ensure_device_exists(&state.pool, &id).await?;
     state
         .wa
@@ -877,6 +1322,27 @@ pub async fn delete_device(
         .bind(&id)
         .execute(&state.pool)
         .await?;
+
+    // Prune deleted device ID from any scoped multi-device API keys.
+    let scoped_keys =
+        sqlx::query_as::<_, ApiKeyRecord>("SELECT * FROM api_keys WHERE role = 'scoped'")
+            .fetch_all(&state.pool)
+            .await?;
+    for key in scoped_keys {
+        let mut ids =
+            serde_json::from_str::<Vec<String>>(&key.allowed_device_ids_json).unwrap_or_default();
+        let before = ids.len();
+        ids.retain(|d| d != &id);
+        if ids.len() != before
+            && let Ok(updated_json) = serde_json::to_string(&ids)
+        {
+            let _ = sqlx::query("UPDATE api_keys SET allowed_device_ids_json = ? WHERE id = ?")
+                .bind(&updated_json)
+                .bind(&key.id)
+                .execute(&state.pool)
+                .await;
+        }
+    }
 
     state
         .log_activity(
@@ -898,7 +1364,7 @@ pub async fn pair_code_device(
     Path(id): Path<String>,
     Json(req): Json<PairCodeRequest>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let _dev = ensure_device_exists(&state.pool, &id).await?;
     let phone = req.phone_number.trim();
     if phone.is_empty() {
@@ -925,8 +1391,8 @@ pub async fn get_device_pairing(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<PairingSnapshot>> {
-    if let AuthRole::DeviceScoped(ref did) = auth.role
-        && did != &id
+    if let Some(ids) = scoped_device_ids(&auth)
+        && !ids.iter().any(|allowed| allowed == &id)
     {
         return Err(AppError::Forbidden(
             "Akses pairing perangkat lain ditolak".to_string(),
@@ -962,7 +1428,7 @@ pub async fn update_device(
     Path(id): Path<String>,
     Json(req): Json<UpdateDeviceRequest>,
 ) -> AppResult<Json<DevicePublic>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let existing: Device = sqlx::query_as("SELECT * FROM devices WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.pool)
@@ -1104,7 +1570,7 @@ pub async fn test_device_webhook(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let dev = ensure_device_exists(&state.pool, &id).await?;
     if dev.webhook_url.trim().is_empty() {
         return Err(AppError::BadRequest(
@@ -1170,157 +1636,11 @@ pub async fn test_device_webhook(
     }
 }
 
-pub async fn list_inbound(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    Query(q): Query<InboundFilterQuery>,
-) -> AppResult<Json<PaginatedInboundMessages>> {
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let offset = q.offset.unwrap_or(0).max(0);
-    let device_id = match &auth.role {
-        AuthRole::Master => q.device_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-        AuthRole::DeviceScoped(did) => Some(did.clone()),
-    };
-    let status = q.status.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "all");
-    let search = q
-        .search
-        .map(|s| format!("%{}%", s.trim()))
-        .filter(|s| s != "%%");
-
-    let total: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM inbound_messages
-        WHERE (? IS NULL OR device_id = ?)
-          AND (? IS NULL OR webhook_status = ?)
-          AND (? IS NULL OR sender_phone LIKE ? OR push_name LIKE ? OR text_body LIKE ?)
-        "#,
-    )
-    .bind(&device_id)
-    .bind(&device_id)
-    .bind(&status)
-    .bind(&status)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let items: Vec<InboundMessage> = sqlx::query_as(
-        r#"
-        SELECT * FROM inbound_messages
-        WHERE (? IS NULL OR device_id = ?)
-          AND (? IS NULL OR webhook_status = ?)
-          AND (? IS NULL OR sender_phone LIKE ? OR push_name LIKE ? OR text_body LIKE ?)
-        ORDER BY id DESC
-        LIMIT ? OFFSET ?
-        "#,
-    )
-    .bind(&device_id)
-    .bind(&device_id)
-    .bind(&status)
-    .bind(&status)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.pool)
-    .await?;
-
-    Ok(Json(PaginatedInboundMessages {
-        items,
-        total,
-        limit,
-        offset,
-    }))
-}
-
-pub async fn retry_inbound_webhook(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    Path(id): Path<i64>,
-) -> AppResult<Json<InboundMessage>> {
-    require_master(&auth)?;
-    let row: InboundMessage = sqlx::query_as("SELECT * FROM inbound_messages WHERE id = ?")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("Pesan masuk #{id} tidak ditemukan")))?;
-
-    let dev = ensure_device_exists(&state.pool, &row.device_id).await?;
-    if dev.webhook_url.trim().is_empty() {
-        return Err(AppError::BadRequest(
-            "Webhook URL belum diatur untuk perangkat penerima ini".to_string(),
-        ));
-    }
-
-    let settings = db::get_settings(&state.pool).await?;
-    let now_str = Utc::now().to_rfc3339();
-    let res = crate::webhook::send_webhook_once(
-        crate::webhook::http_client(),
-        settings.webhook_timeout_sec,
-        &dev.id,
-        &dev.webhook_url,
-        &dev.webhook_api_key,
-        &dev.webhook_secret,
-        "message.received",
-        &row.payload_json,
-    )
-    .await;
-
-    let updated = match res {
-        Ok(code) => {
-            sqlx::query_as::<_, InboundMessage>(
-                r#"
-                UPDATE inbound_messages
-                SET webhook_status = 'delivered',
-                    webhook_attempts = webhook_attempts + 1,
-                    webhook_http_status = ?,
-                    webhook_error = NULL,
-                    delivered_at = ?
-                WHERE id = ?
-                RETURNING *
-                "#,
-            )
-            .bind(code as i64)
-            .bind(&now_str)
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?
-        }
-        Err((code_opt, err_msg)) => {
-            sqlx::query_as::<_, InboundMessage>(
-                r#"
-                UPDATE inbound_messages
-                SET webhook_status = 'failed',
-                    webhook_attempts = webhook_attempts + 1,
-                    webhook_http_status = ?,
-                    webhook_error = ?
-                WHERE id = ?
-                RETURNING *
-                "#,
-            )
-            .bind(code_opt.map(|c| c as i64))
-            .bind(&err_msg)
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?
-        }
-    };
-
-    state.emit(LiveEvent::InboundReceived {
-        inbound: updated.clone(),
-    });
-    Ok(Json(updated))
-}
-
 pub async fn enqueue_message(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<EnqueueMessageRequest>,
-) -> AppResult<(StatusCode, Json<Message>)> {
+) -> AppResult<(StatusCode, Json<Value>)> {
     let settings = db::get_settings(&state.pool).await?;
 
     if let Some(ref key) = req.idempotency_key {
@@ -1334,7 +1654,20 @@ pub async fn enqueue_message(
             .await?
             {
                 ensure_message_scope(&auth, &existing)?;
-                return Ok((StatusCode::OK, Json(existing)));
+                return Ok((
+                    StatusCode::OK,
+                    Json(serde_json::to_value(existing).unwrap_or(Value::Null)),
+                ));
+            }
+            if db::has_idempotency_key(&state.pool, trimmed_key).await? {
+                return Ok((
+                    StatusCode::OK,
+                    Json(json!({
+                        "duplicate": true,
+                        "status": "already_processed",
+                        "idempotency_key": trimmed_key,
+                    })),
+                ));
             }
         }
     }
@@ -1394,7 +1727,10 @@ pub async fn enqueue_message(
     state.emit(LiveEvent::QueueChanged);
     state.notify_worker();
 
-    Ok((StatusCode::CREATED, Json(inserted)))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(inserted).unwrap_or(Value::Null)),
+    ))
 }
 
 pub async fn bulk_enqueue(
@@ -1486,15 +1822,13 @@ async fn create_campaign_internal(
         INSERT INTO campaigns (
             id, name, template_text, media_type, media_url, priority,
             requested_device_id, auto_failover, status, total_count, scheduled_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
+        ) VALUES (?, ?, '', ?, '', ?, ?, ?, 'running', ?, ?, ?, ?)
         RETURNING *
         "#,
     )
     .bind(&campaign_id)
     .bind(req.name.trim())
-    .bind(&req.template_text)
     .bind(req.media_type.trim())
-    .bind(req.media_url.trim())
     .bind(req.priority)
     .bind(&req_device)
     .bind(auto_failover)
@@ -1605,10 +1939,7 @@ pub async fn list_messages(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<MessageFilterQuery>,
 ) -> AppResult<Json<PaginatedMessages>> {
-    let scoped_dev = match &auth.role {
-        AuthRole::Master => None,
-        AuthRole::DeviceScoped(did) => Some(did.clone()),
-    };
+    let scoped_devs = scoped_device_ids(&auth);
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0).max(0);
     let status = q.status.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "all");
@@ -1618,55 +1949,39 @@ pub async fn list_messages(
         .map(|s| format!("%{}%", s.trim()))
         .filter(|s| s != "%%");
 
-    let total: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM messages
-        WHERE (? IS NULL OR requested_device_id = ? OR device_id_used = ?)
-          AND (? IS NULL OR status = ?)
-          AND (? IS NULL OR campaign_id = ?)
-          AND (? IS NULL OR recipient LIKE ? OR template_text LIKE ? OR COALESCE(rendered_text, '') LIKE ?)
-        "#,
-    )
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .bind(&status)
-    .bind(&status)
-    .bind(&campaign_id)
-    .bind(&campaign_id)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .fetch_one(&state.pool)
-    .await?;
+    let build_where = |qb: &mut QueryBuilder<'_, sqlx::Sqlite>| {
+        qb.push(" WHERE 1 = 1 ");
+        if let Some(ids) = scoped_devs {
+            qb.push(" AND ");
+            push_message_scope_clause(qb, ids);
+        }
+        if let Some(ref st) = status {
+            qb.push(" AND status = ").push_bind(st.clone());
+        }
+        if let Some(ref cid) = campaign_id {
+            qb.push(" AND campaign_id = ").push_bind(cid.clone());
+        }
+        if let Some(ref s) = search {
+            qb.push(" AND (recipient LIKE ")
+                .push_bind(s.clone())
+                .push(" OR COALESCE(last_error, '') LIKE ")
+                .push_bind(s.clone())
+                .push(")");
+        }
+    };
 
-    let items: Vec<Message> = sqlx::query_as(
-        r#"
-        SELECT * FROM messages
-        WHERE (? IS NULL OR requested_device_id = ? OR device_id_used = ?)
-          AND (? IS NULL OR status = ?)
-          AND (? IS NULL OR campaign_id = ?)
-          AND (? IS NULL OR recipient LIKE ? OR template_text LIKE ? OR COALESCE(rendered_text, '') LIKE ?)
-        ORDER BY id DESC
-        LIMIT ? OFFSET ?
-        "#,
-    )
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .bind(&status)
-    .bind(&status)
-    .bind(&campaign_id)
-    .bind(&campaign_id)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .bind(&search)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.pool)
-    .await?;
+    let mut total_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM messages");
+    build_where(&mut total_qb);
+    let total: i64 = total_qb.build_query_scalar().fetch_one(&state.pool).await?;
+
+    let mut list_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM messages");
+    build_where(&mut list_qb);
+    list_qb
+        .push(" ORDER BY id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let items: Vec<Message> = list_qb.build_query_as().fetch_all(&state.pool).await?;
 
     Ok(Json(PaginatedMessages {
         items,
@@ -1711,10 +2026,6 @@ pub async fn retry_message(
     .fetch_one(&state.pool)
     .await?;
 
-    if let Some(ref cid) = updated.campaign_id {
-        let _ = db::refresh_campaign_counters(&state.pool, cid).await;
-    }
-
     state.emit(LiveEvent::MessageUpdated {
         message_id: id,
         status: "queued".to_string(),
@@ -1728,7 +2039,7 @@ pub async fn cancel_message(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<i64>,
-) -> AppResult<Json<Message>> {
+) -> AppResult<Json<Value>> {
     let msg = db::get_message_by_id(&state.pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Pesan #{id} tidak ditemukan")))?;
@@ -1741,17 +2052,13 @@ pub async fn cancel_message(
         )));
     }
 
-    let now = Utc::now().to_rfc3339();
-    let updated = sqlx::query_as::<_, Message>(
-        "UPDATE messages SET status = 'cancelled', updated_at = ? WHERE id = ? RETURNING *",
-    )
-    .bind(&now)
-    .bind(id)
-    .fetch_one(&state.pool)
-    .await?;
+    sqlx::query("DELETE FROM messages WHERE id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
 
-    if let Some(ref cid) = updated.campaign_id {
-        let _ = db::refresh_campaign_counters(&state.pool, cid).await;
+    if let Some(ref cid) = msg.campaign_id {
+        let _ = db::record_campaign_finish(&state.pool, cid, db::CampaignOutcome::Cancelled, 1).await;
     }
 
     state.emit(LiveEvent::MessageUpdated {
@@ -1759,7 +2066,7 @@ pub async fn cancel_message(
         status: "cancelled".to_string(),
     });
     state.emit(LiveEvent::QueueChanged);
-    Ok(Json(updated))
+    Ok(Json(json!({ "id": id, "status": "cancelled" })))
 }
 
 pub async fn delete_message(
@@ -1784,7 +2091,7 @@ pub async fn delete_message(
         .await?;
 
     if let Some(ref cid) = msg.campaign_id {
-        let _ = db::refresh_campaign_counters(&state.pool, cid).await;
+        let _ = db::record_campaign_finish(&state.pool, cid, db::CampaignOutcome::Cancelled, 1).await;
     }
 
     state.emit(LiveEvent::QueueChanged);
@@ -1795,7 +2102,7 @@ pub async fn pause_queue(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     set_queue_paused(&state, true).await?;
     Ok(Json(json!({ "queue_paused": true })))
 }
@@ -1804,7 +2111,7 @@ pub async fn resume_queue(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     set_queue_paused(&state, false).await?;
     Ok(Json(json!({ "queue_paused": false })))
 }
@@ -1832,7 +2139,7 @@ pub async fn retry_all_failed(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let now = Utc::now().to_rfc3339();
     let res = sqlx::query(
         r#"
@@ -1871,7 +2178,7 @@ pub async fn clear_finished_messages(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Value>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let res = sqlx::query(
         "DELETE FROM messages WHERE status IN ('sent', 'cancelled', 'skipped')",
     )
@@ -1887,17 +2194,13 @@ pub async fn list_campaigns(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Vec<Campaign>>> {
-    let scoped_dev = match &auth.role {
-        AuthRole::Master => None,
-        AuthRole::DeviceScoped(did) => Some(did.clone()),
-    };
-    let rows = sqlx::query_as::<_, Campaign>(
-        "SELECT * FROM campaigns WHERE (? IS NULL OR requested_device_id = ?) ORDER BY created_at DESC LIMIT 100",
-    )
-    .bind(&scoped_dev)
-    .bind(&scoped_dev)
-    .fetch_all(&state.pool)
-    .await?;
+    let mut qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM campaigns");
+    if let Some(ids) = scoped_device_ids(&auth) {
+        qb.push(" WHERE ");
+        push_in_list(&mut qb, "requested_device_id", ids);
+    }
+    qb.push(" ORDER BY created_at DESC LIMIT 100");
+    let rows: Vec<Campaign> = qb.build_query_as().fetch_all(&state.pool).await?;
     Ok(Json(rows))
 }
 
@@ -1906,7 +2209,7 @@ pub async fn pause_campaign(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Campaign>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     update_campaign_status(&state, &id, "paused").await
 }
 
@@ -1915,7 +2218,7 @@ pub async fn resume_campaign(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Campaign>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     update_campaign_status(&state, &id, "running").await
 }
 
@@ -1924,7 +2227,7 @@ pub async fn cancel_campaign(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Campaign>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let existing = db::get_campaign(&state.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Campaign '{id}' tidak ditemukan")))?;
@@ -1932,22 +2235,24 @@ pub async fn cancel_campaign(
 
     let now = Utc::now().to_rfc3339();
     let mut tx = state.pool.begin().await?;
-    sqlx::query(
-        "UPDATE messages SET status = 'cancelled', updated_at = ? WHERE campaign_id = ? AND status = 'queued'",
+    let del_res = sqlx::query(
+        "DELETE FROM messages WHERE campaign_id = ? AND status = 'queued'",
     )
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    let cancelled_delta = del_res.rows_affected() as i64;
+
+    sqlx::query(
+        "UPDATE campaigns SET status = 'cancelled', cancelled_count = cancelled_count + ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(cancelled_delta)
     .bind(&now)
     .bind(&id)
     .execute(&mut *tx)
     .await?;
-
-    sqlx::query("UPDATE campaigns SET status = 'cancelled', updated_at = ? WHERE id = ?")
-        .bind(&now)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
     tx.commit().await?;
 
-    db::refresh_campaign_counters(&state.pool, &id).await?;
     let updated = db::get_campaign(&state.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(id))?;
@@ -1962,16 +2267,12 @@ pub async fn delete_campaign(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
-    require_master(&auth)?;
-    let now = Utc::now().to_rfc3339();
+    require_full_access(&auth)?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query(
-        "UPDATE messages SET status = 'cancelled', updated_at = ? WHERE campaign_id = ? AND status = 'queued'",
-    )
-    .bind(&now)
-    .bind(&id)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM messages WHERE campaign_id = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
     let res = sqlx::query("DELETE FROM campaigns WHERE id = ?")
         .bind(&id)
         .execute(&mut *tx)
@@ -2021,7 +2322,7 @@ pub async fn list_logs(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> AppResult<Json<Vec<ActivityLog>>> {
-    require_master(&auth)?;
+    require_full_access(&auth)?;
     let rows = sqlx::query_as::<_, ActivityLog>(
         "SELECT * FROM activity_logs ORDER BY id DESC LIMIT 100",
     )
@@ -2039,31 +2340,46 @@ async fn enforce_scoped_sender(
 ) -> AppResult<(Option<String>, bool)> {
     let resolved = resolve_requested_device_id(pool, raw_device_id, default_country_code).await?;
     match &auth.role {
-        AuthRole::Master => Ok((resolved, raw_auto_failover)),
-        AuthRole::DeviceScoped(scoped_id) => {
-            if let Some(ref req_dev) = resolved
-                && req_dev != scoped_id
-            {
-                return Err(AppError::Forbidden(format!(
-                    "Device API Key terkunci pada perangkat '{scoped_id}' dan tidak boleh memakai '{req_dev}'"
-                )));
+        AuthRole::WebAdmin | AuthRole::MasterApi => Ok((resolved, raw_auto_failover)),
+        AuthRole::ScopedApi(allowed_ids) => {
+            if allowed_ids.is_empty() {
+                return Err(AppError::Forbidden(
+                    "API Key ini tidak memiliki perangkat WhatsApp yang diizinkan".to_string(),
+                ));
             }
-            Ok((Some(scoped_id.clone()), false))
+            if let Some(ref req_dev) = resolved {
+                if !allowed_ids.iter().any(|id| id == req_dev) {
+                    return Err(AppError::Forbidden(format!(
+                        "API Key ini tidak diizinkan memakai perangkat '{req_dev}' (diizinkan: {})",
+                        allowed_ids.join(", ")
+                    )));
+                }
+                return Ok((Some(req_dev.clone()), false));
+            }
+            Ok((Some(allowed_ids[0].clone()), false))
         }
     }
 }
 
 fn ensure_message_scope(auth: &AuthContext, msg: &Message) -> AppResult<()> {
     match &auth.role {
-        AuthRole::Master => Ok(()),
-        AuthRole::DeviceScoped(scoped_id) => {
-            let owned = msg.requested_device_id.as_deref() == Some(scoped_id.as_str())
-                || msg.device_id_used.as_deref() == Some(scoped_id.as_str());
+        AuthRole::WebAdmin | AuthRole::MasterApi => Ok(()),
+        AuthRole::ScopedApi(allowed_ids) => {
+            let owned = msg
+                .requested_device_id
+                .as_deref()
+                .map(|id| allowed_ids.iter().any(|a| a == id))
+                .unwrap_or(false)
+                || msg
+                    .device_id_used
+                    .as_deref()
+                    .map(|id| allowed_ids.iter().any(|a| a == id))
+                    .unwrap_or(false);
             if owned {
                 Ok(())
             } else {
                 Err(AppError::Forbidden(
-                    "Pesan ini bukan milik perangkat terkait Device API Key".to_string(),
+                    "Pesan ini bukan milik perangkat yang diizinkan pada API Key ini".to_string(),
                 ))
             }
         }

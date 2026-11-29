@@ -12,7 +12,7 @@ use rand::rngs::StdRng;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Notify, RwLock, broadcast};
+use tokio::sync::{Notify, RwLock, broadcast, watch};
 use tracing::{error, info, warn};
 
 /// Shared runtime coordination state between HTTP handlers and the background queue dispatcher.
@@ -23,6 +23,7 @@ pub struct AppState {
     pub wake: Arc<Notify>,
     pub events_tx: broadcast::Sender<LiveEvent>,
     pub worker_snapshot: Arc<RwLock<WorkerSnapshot>>,
+    pub shutdown_tx: watch::Sender<bool>,
 }
 
 impl AppState {
@@ -39,6 +40,7 @@ impl AppState {
             within_active_hours: true,
             queue_paused: false,
         }));
+        let (shutdown_tx, _) = watch::channel(false);
 
         Self {
             pool,
@@ -46,7 +48,21 @@ impl AppState {
             wake,
             events_tx,
             worker_snapshot,
+            shutdown_tx,
         }
+    }
+
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    pub fn trigger_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        self.wake.notify_waiters();
     }
 
     #[allow(dead_code)]
@@ -169,13 +185,21 @@ pub async fn sync_devices_runtime(state: &AppState) -> Result<Vec<Device>, Strin
 pub async fn run_dispatcher(state: AppState) {
     info!("al-blaster smart dispatcher started");
     let mut rng = StdRng::from_entropy();
+    let mut shutdown_rx = state.subscribe_shutdown();
 
     loop {
+        if state.is_shutting_down() {
+            break;
+        }
         if let Err(err) = dispatch_iteration(&state, &mut rng).await {
             error!("Dispatcher loop error: {err}");
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+            }
         }
     }
+    info!("al-blaster smart dispatcher stopped");
 }
 
 async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), String> {
@@ -205,7 +229,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
                 queue_paused: true,
             })
             .await;
-        wait_or_wake(&state.wake, std::time::Duration::from_secs(15)).await;
+        wait_or_wake(&state, std::time::Duration::from_secs(15)).await;
         return Ok(());
     }
 
@@ -263,7 +287,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
             })
             .await;
 
-        wait_or_wake(&state.wake, std::time::Duration::from_secs(sleep_sec)).await;
+        wait_or_wake(&state, std::time::Duration::from_secs(sleep_sec)).await;
         return Ok(());
     }
 
@@ -297,7 +321,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
             })
             .await;
 
-        wait_or_wake(&state.wake, std::time::Duration::from_secs(wait_secs)).await;
+        wait_or_wake(&state, std::time::Duration::from_secs(wait_secs)).await;
         return Ok(());
     }
 
@@ -339,7 +363,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
         })
         .await;
 
-    wait_or_wake(&state.wake, std::time::Duration::from_secs(sleep_secs)).await;
+    wait_or_wake(&state, std::time::Duration::from_secs(sleep_secs)).await;
     Ok(())
 }
 
@@ -798,7 +822,10 @@ async fn process_selected_job(
             })
             .await;
 
-        let woken = wait_or_wake(&state.wake, std::time::Duration::from_millis(remaining_ms)).await;
+        let woken = wait_or_wake(state, std::time::Duration::from_millis(remaining_ms)).await;
+        if state.is_shutting_down() {
+            return Ok(());
+        }
         if woken {
             // Re-evaluate priority/pause/cancellations if woken early.
             let latest = db::get_settings(&state.pool)
@@ -833,15 +860,8 @@ async fn process_selected_job(
 
     let variables: HashMap<String, String> =
         serde_json::from_str(&msg.variables_json).unwrap_or_default();
+    // Render strictly in memory — never persist rendered text to SQLite.
     let rendered = render_message(&msg.template_text, &variables, rng);
-
-    sqlx::query("UPDATE messages SET rendered_text = ?, updated_at = ? WHERE id = ?")
-        .bind(&rendered)
-        .bind(&claim_time)
-        .bind(msg.id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| e.to_string())?;
 
     state.emit(LiveEvent::MessageUpdated {
         message_id: msg.id,
@@ -865,25 +885,17 @@ async fn process_selected_job(
             .check_number(&device.id, &msg.recipient)
             .await
         {
-            let finish_time = Utc::now().to_rfc3339();
-            sqlx::query(
-                r#"
-                UPDATE messages
-                SET status = 'skipped',
-                    last_error = 'Nomor tidak terdaftar di WhatsApp',
-                    updated_at = ?
-                WHERE id = ?
-                "#,
+            let finish_now = Utc::now();
+            finalize_pass_through_message(
+                state,
+                settings,
+                &msg,
+                &device.id,
+                db::StatOutcome::Skipped,
+                finish_now,
             )
-            .bind(&finish_time)
-            .bind(msg.id)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
-            if let Some(ref cid) = msg.campaign_id {
-                let _ = db::refresh_campaign_counters(&state.pool, cid).await;
-            }
             state
                 .log_activity(
                     "warn",
@@ -926,32 +938,22 @@ async fn process_selected_job(
             &msg.media_url,
         )
         .await;
+    drop(rendered);
 
     let done_at = Utc::now();
     let done_str = done_at.to_rfc3339();
 
     match send_res {
-        Ok(ok) => {
-            sqlx::query(
-                r#"
-                UPDATE messages
-                SET status = 'sent',
-                    device_id_used = ?,
-                    gowa_message_id = ?,
-                    last_error = NULL,
-                    sent_at = ?,
-                    updated_at = ?
-                WHERE id = ?
-                "#,
+        Ok(_ok) => {
+            finalize_pass_through_message(
+                state,
+                settings,
+                &msg,
+                &device.id,
+                db::StatOutcome::Sent,
+                done_at,
             )
-            .bind(&device.id)
-            .bind(&ok.message_id)
-            .bind(&done_str)
-            .bind(&done_str)
-            .bind(msg.id)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
             let next_batch_count = device.batch_sent_count + 1;
             let enter_cooldown =
@@ -1005,10 +1007,6 @@ async fn process_selected_job(
             .execute(&state.pool)
             .await
             .map_err(|e| e.to_string())?;
-
-            if let Some(ref cid) = msg.campaign_id {
-                let _ = db::refresh_campaign_counters(&state.pool, cid).await;
-            }
 
             state.emit(LiveEvent::MessageUpdated {
                 message_id: msg.id,
@@ -1144,31 +1142,22 @@ async fn handle_send_error(
                 .await;
         }
         WaSendError::InvalidPayload(_) => {
-            sqlx::query(
-                r#"
-                UPDATE messages
-                SET status = 'failed',
-                    last_error = ?,
-                    updated_at = ?
-                WHERE id = ?
-                "#,
+            finalize_pass_through_message(
+                state,
+                settings,
+                msg,
+                &device.id,
+                db::StatOutcome::Failed,
+                now,
             )
-            .bind(&err_msg)
-            .bind(&now_str)
-            .bind(msg.id)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
-            if let Some(ref cid) = msg.campaign_id {
-                let _ = db::refresh_campaign_counters(&state.pool, cid).await;
-            }
             state
                 .log_activity(
                     "error",
                     "worker",
                     Some(&device.id),
-                    &format!("Pesan #{} gagal permanen: {}", msg.id, err_msg),
+                    &format!("Pesan #{} ke {} gagal permanen: {}", msg.id, msg.recipient, err_msg),
                     None,
                 )
                 .await;
@@ -1260,31 +1249,25 @@ async fn handle_send_error(
                     )
                     .await;
             } else {
-                sqlx::query(
-                    r#"
-                    UPDATE messages
-                    SET status = 'failed',
-                        last_error = ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    "#,
+                finalize_pass_through_message(
+                    state,
+                    settings,
+                    msg,
+                    &device.id,
+                    db::StatOutcome::Failed,
+                    now,
                 )
-                .bind(&err_msg)
-                .bind(&now_str)
-                .bind(msg.id)
-                .execute(&state.pool)
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
 
-                if let Some(ref cid) = msg.campaign_id {
-                    let _ = db::refresh_campaign_counters(&state.pool, cid).await;
-                }
                 state
                     .log_activity(
                         "error",
                         "worker",
                         Some(&device.id),
-                        &format!("Pesan #{} gagal setelah {} percobaan: {}", msg.id, current_attempts, err_msg),
+                        &format!(
+                            "Pesan #{} ke {} gagal setelah {} percobaan: {}",
+                            msg.id, msg.recipient, current_attempts, err_msg
+                        ),
                         None,
                     )
                     .await;
@@ -1301,15 +1284,65 @@ async fn handle_send_error(
     Ok(())
 }
 
+/// Record aggregate delivery outcome, persist optional idempotency hash, update campaign progress,
+/// and delete the finished message row immediately so no message content remains in SQLite.
+async fn finalize_pass_through_message(
+    state: &AppState,
+    settings: &Settings,
+    msg: &Message,
+    device_id: &str,
+    outcome: db::StatOutcome,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let stat_date = current_date_in_tz(&settings.timezone, now);
+    db::record_daily_stat(&state.pool, &stat_date, device_id, outcome)
+        .await
+        .map_err(|e| e.to_string())?;
+    db::store_idempotency_key(&state.pool, msg.idempotency_key.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    sqlx::query("DELETE FROM messages WHERE id = ?")
+        .bind(msg.id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Some(ref cid) = msg.campaign_id {
+        let camp_outcome = match outcome {
+            db::StatOutcome::Sent => db::CampaignOutcome::Sent,
+            db::StatOutcome::Failed | db::StatOutcome::Skipped => db::CampaignOutcome::Failed,
+            db::StatOutcome::WebhookForwarded | db::StatOutcome::WebhookFailed => {
+                db::CampaignOutcome::Sent
+            }
+        };
+        let _ = db::record_campaign_finish(&state.pool, cid, camp_outcome, 1).await;
+    }
+    Ok(())
+}
+
 fn parse_utc(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|d| d.with_timezone(&Utc))
 }
 
-async fn wait_or_wake(notify: &Notify, duration: std::time::Duration) -> bool {
+pub async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn wait_or_wake(state: &AppState, duration: std::time::Duration) -> bool {
+    if state.is_shutting_down() {
+        return true;
+    }
+    let mut shutdown_rx = state.subscribe_shutdown();
     tokio::select! {
-        _ = notify.notified() => true,
+        _ = state.wake.notified() => true,
+        _ = wait_for_shutdown(&mut shutdown_rx) => true,
         _ = tokio::time::sleep(duration) => false,
     }
 }
@@ -1484,11 +1517,12 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
         loop {
-            let sent_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE status = 'sent'")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
+            let sent_count: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(sent_count), 0) FROM daily_stats",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
             if sent_count == 3 {
                 break;
             }
@@ -1498,6 +1532,13 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         handle.abort();
+
+        // Zero-retention guarantee: finished messages must not remain in SQLite
+        let remaining_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining_rows, 0);
 
         let recorded = gw.sent.lock().await;
         assert_eq!(recorded.len(), 3);
@@ -1546,11 +1587,12 @@ mod tests {
         let handle = tokio::spawn(run_dispatcher(state.clone()));
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
         loop {
-            let sent_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE status = 'sent'")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
+            let sent_count: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(sent_count), 0) FROM daily_stats",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
             if sent_count == 1 {
                 break;
             }
@@ -1560,6 +1602,12 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         handle.abort();
+
+        let remaining_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining_rows, 0);
 
         let recorded = gw.sent.lock().await;
         assert_eq!(recorded.len(), 1);
@@ -1628,6 +1676,7 @@ mod tests {
             setup_completed: true,
             wa_device_name: "al-blaster".to_string(),
             webhook_timeout_sec: 15,
+            admin_password_hash: String::new(),
             updated_at: now.to_rfc3339(),
         };
 

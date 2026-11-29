@@ -1,7 +1,9 @@
 pub mod api;
 
+use crate::auth;
 use crate::db;
 use crate::error::AppError;
+use crate::models::ApiKeyRecord;
 use crate::worker::AppState;
 use axum::{
     Router,
@@ -9,8 +11,9 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
+use chrono::{DateTime, Utc};
 use rust_embed::Embed;
 use serde::Deserialize;
 use tower_http::cors::{Any, CorsLayer};
@@ -26,8 +29,9 @@ struct ApiKeyQuery {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthRole {
-    Master,
-    DeviceScoped(String),
+    WebAdmin,
+    MasterApi,
+    ScopedApi(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -35,11 +39,20 @@ pub struct AuthContext {
     pub role: AuthRole,
 }
 
-pub fn require_master(auth: &AuthContext) -> Result<(), AppError> {
+pub fn require_web_admin(auth: &AuthContext) -> Result<(), AppError> {
     match &auth.role {
-        AuthRole::Master => Ok(()),
-        AuthRole::DeviceScoped(_) => Err(AppError::Forbidden(
-            "Endpoint ini memerlukan Master API Key (bukan Device API Key)".to_string(),
+        AuthRole::WebAdmin => Ok(()),
+        AuthRole::MasterApi | AuthRole::ScopedApi(_) => Err(AppError::Forbidden(
+            "Endpoint ini hanya dapat diakses setelah login Dashboard Web".to_string(),
+        )),
+    }
+}
+
+pub fn require_full_access(auth: &AuthContext) -> Result<(), AppError> {
+    match &auth.role {
+        AuthRole::WebAdmin | AuthRole::MasterApi => Ok(()),
+        AuthRole::ScopedApi(_) => Err(AppError::Forbidden(
+            "Endpoint ini memerlukan API Key akses penuh atau login Dashboard".to_string(),
         )),
     }
 }
@@ -73,6 +86,12 @@ pub fn build_router(state: AppState) -> Router {
     let protected_api = Router::new()
         .route("/events", get(api::events_stream))
         .route("/stats", get(api::get_stats))
+        .route("/auth/password", put(api::change_password))
+        .route("/keys", get(api::list_api_keys).post(api::create_api_key))
+        .route(
+            "/keys/{id}",
+            patch(api::update_api_key).delete(api::delete_api_key),
+        )
         .route("/settings", get(api::get_settings).put(api::update_settings))
         .route("/devices", get(api::list_devices).post(api::create_device))
         .route("/devices/sync", post(api::sync_devices))
@@ -86,8 +105,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/devices/{id}/pair-code", post(api::pair_code_device))
         .route("/devices/{id}/pairing", get(api::get_device_pairing))
         .route("/devices/{id}/test-webhook", post(api::test_device_webhook))
-        .route("/inbound", get(api::list_inbound))
-        .route("/inbound/{id}/retry-webhook", post(api::retry_inbound_webhook))
         .route("/messages", get(api::list_messages).post(api::enqueue_message))
         .route("/messages/bulk", post(api::bulk_enqueue))
         .route("/messages/{id}", delete(api::delete_message))
@@ -103,11 +120,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/campaigns/{id}/resume", post(api::resume_campaign))
         .route("/campaigns/{id}/cancel", post(api::cancel_campaign))
         .route("/logs", get(api::list_logs))
-        .layer(middleware::from_fn_with_state(state.clone(), require_api_key));
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let public_api = Router::new()
         .route("/health", get(api::health))
         .route("/auth/status", get(api::auth_status))
+        .route("/auth/login", post(api::login))
+        .route("/auth/logout", post(api::logout))
         .route("/setup", get(api::get_setup))
         .route("/setup/complete", post(api::complete_setup));
 
@@ -125,43 +144,108 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn require_api_key(
+pub async fn has_valid_web_session(pool: &sqlx::SqlitePool, headers: &HeaderMap) -> Result<bool, AppError> {
+    let Some(raw_token) = auth::extract_session_cookie(headers) else {
+        return Ok(false);
+    };
+    let token_hash = auth::sha256_hex(&raw_token);
+    let expires_at: Option<String> = sqlx::query_scalar(
+        "SELECT expires_at FROM web_sessions WHERE token_hash = ?",
+    )
+    .bind(&token_hash)
+    .fetch_optional(pool)
+    .await?;
+    let Some(exp) = expires_at else {
+        return Ok(false);
+    };
+    Ok(DateTime::parse_from_rfc3339(&exp)
+        .map(|dt| dt > Utc::now())
+        .unwrap_or(false))
+}
+
+async fn require_auth(
     State(state): State<AppState>,
     Query(q): Query<ApiKeyQuery>,
     mut req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    if has_valid_web_session(&state.pool, req.headers()).await? {
+        req.extensions_mut().insert(AuthContext {
+            role: AuthRole::WebAdmin,
+        });
+        return Ok(next.run(req).await);
+    }
+
     let settings = db::get_settings(&state.pool).await?;
     let candidate = extract_candidate_api_key(req.headers(), q.api_key.as_deref());
 
     if let Some(ref key) = candidate {
-        if !settings.api_key.is_empty() && api::constant_time_eq(key, &settings.api_key) {
+        let key_hash = auth::sha256_hex(key);
+        if let Some(rec) = sqlx::query_as::<_, ApiKeyRecord>(
+            "SELECT * FROM api_keys WHERE key_hash = ?",
+        )
+        .bind(&key_hash)
+        .fetch_optional(&state.pool)
+        .await?
+        {
+            if !rec.enabled {
+                return Err(AppError::Unauthorized(
+                    "API Key sedang dinonaktifkan".to_string(),
+                ));
+            }
+            let now = Utc::now().to_rfc3339();
+            let _ = sqlx::query("UPDATE api_keys SET last_used_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(&rec.id)
+                .execute(&state.pool)
+                .await;
+
+            let role = if rec.role == "master" {
+                AuthRole::MasterApi
+            } else {
+                let ids = serde_json::from_str::<Vec<String>>(&rec.allowed_device_ids_json)
+                    .unwrap_or_default();
+                AuthRole::ScopedApi(ids)
+            };
+            req.extensions_mut().insert(AuthContext { role });
+            return Ok(next.run(req).await);
+        }
+
+        // Legacy fallback for existing upgraded installs before creating entries in `api_keys`.
+        if !settings.api_key.is_empty() && auth::constant_time_eq(key, &settings.api_key) {
             req.extensions_mut().insert(AuthContext {
-                role: AuthRole::Master,
+                role: AuthRole::MasterApi,
             });
             return Ok(next.run(req).await);
         }
 
         let devices = db::list_devices(&state.pool).await?;
         for dev in devices {
-            if !dev.device_api_key.is_empty() && api::constant_time_eq(key, &dev.device_api_key) {
+            if !dev.device_api_key.is_empty() && auth::constant_time_eq(key, &dev.device_api_key) {
                 req.extensions_mut().insert(AuthContext {
-                    role: AuthRole::DeviceScoped(dev.id),
+                    role: AuthRole::ScopedApi(vec![dev.id]),
                 });
                 return Ok(next.run(req).await);
             }
         }
     }
 
-    if settings.api_key.is_empty() && candidate.is_none() {
+    // Legacy upgraded installations that already completed setup before password auth existed
+    // remain accessible in Web UI until the admin sets a password in Settings.
+    let has_cookie = auth::extract_session_cookie(req.headers()).is_some();
+    if candidate.is_none()
+        && !has_cookie
+        && settings.setup_completed
+        && settings.admin_password_hash.is_empty()
+    {
         req.extensions_mut().insert(AuthContext {
-            role: AuthRole::Master,
+            role: AuthRole::WebAdmin,
         });
         return Ok(next.run(req).await);
     }
 
     Err(AppError::Unauthorized(
-        "API Key tidak valid atau diperlukan pada header X-API-Key / Authorization: Bearer"
+        "Autentikasi diperlukan: login Dashboard Web dengan password atau kirim API Key di header X-API-Key / Authorization: Bearer"
             .to_string(),
     ))
 }
@@ -351,16 +435,20 @@ mod tests {
         (router, state)
     }
 
-    async fn json_req(
+    async fn req_full(
         app: &Router,
         method: Method,
         uri: &str,
         body: Option<Value>,
         api_key: Option<&str>,
-    ) -> (StatusCode, Value) {
+        cookie: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Value) {
         let mut builder = Request::builder().method(method).uri(uri);
         if let Some(k) = api_key {
             builder = builder.header("x-api-key", k);
+        }
+        if let Some(c) = cookie {
+            builder = builder.header(header::COOKIE, c);
         }
         let req = match body {
             Some(v) => builder
@@ -372,20 +460,69 @@ mod tests {
 
         let resp = app.clone().oneshot(req).await.unwrap();
         let status = resp.status();
+        let resp_headers = resp.headers().clone();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, val)
+        (status, resp_headers, val)
+    }
+
+    async fn json_req(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+        api_key: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let (st, _, val) = req_full(app, method, uri, body, api_key, None).await;
+        (st, val)
+    }
+
+    fn extract_cookie_pair(headers: &HeaderMap) -> Option<String> {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|raw| raw.split(';').next().map(|pair| pair.trim().to_string()))
+    }
+
+    async fn setup_with_password_cookie(app: &Router, password: &str) -> String {
+        let (st, hdrs, _) = req_full(
+            app,
+            Method::POST,
+            "/api/setup/complete",
+            Some(json!({
+                "admin_password": password,
+                "wa_device_name": "Gateway Test",
+                "default_country_code": "62",
+                "timezone": "Asia/Jakarta"
+            })),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        extract_cookie_pair(&hdrs).expect("setup issues session cookie")
     }
 
     #[tokio::test]
     async fn health_and_queue_flow_works() {
-        let (app, _state) = test_app().await;
+        let (app, state) = test_app().await;
 
         let (st, health) = json_req(&app, Method::GET, "/api/health", None, None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(health["ok"], true);
+
+        // Before setup completes, protected API routes reject unauthenticated calls
+        let (st, _) = json_req(&app, Method::GET, "/api/stats", None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let cookie = setup_with_password_cookie(&app, "secret123").await;
+
+        // /api/inbound endpoint is removed (no incoming message storage)
+        let (st, _, _) = req_full(&app, Method::GET, "/api/inbound", None, None, Some(&cookie)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
 
         // Enqueue single message with idempotency_key
         let payload = json!({
@@ -395,17 +532,55 @@ mod tests {
             "priority": 10,
             "idempotency_key": "otp-123"
         });
-        let (st, m1) = json_req(&app, Method::POST, "/api/messages", Some(payload.clone()), None).await;
+        let (st, _, m1) = req_full(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(payload.clone()),
+            None,
+            Some(&cookie),
+        )
+        .await;
         assert_eq!(st, StatusCode::CREATED);
         assert_eq!(m1["recipient"], "6281234567890");
         assert_eq!(m1["priority"], 10);
+        // Zero-retention API serialization must omit message contents
+        assert!(m1.get("template_text").is_none());
+        assert!(m1.get("rendered_text").is_none());
 
         // Duplicate idempotency_key returns same record with 200 OK
-        let (st, m2) = json_req(&app, Method::POST, "/api/messages", Some(payload), None).await;
+        let (st, _, m2) = req_full(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(payload),
+            None,
+            Some(&cookie),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(m1["id"], m2["id"]);
 
-        // Bulk campaign enqueue rejects malformed phone while accepting valid ones
+        // Cancelling a queued item deletes it immediately without retaining cancelled message text
+        let msg_id = m1["id"].as_i64().unwrap();
+        let (st, _, _) = req_full(
+            &app,
+            Method::POST,
+            &format!("/api/messages/{msg_id}/cancel"),
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let stored_cancelled: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id = ?")
+            .bind(msg_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored_cancelled, 0);
+
+        // Bulk campaign enqueue rejects malformed phone while storing zero template_text on campaigns
         let bulk = json!({
             "campaign_name": "Promo Akhir Bulan",
             "template_text": "Halo {{name}}",
@@ -414,16 +589,31 @@ mod tests {
                 { "phone": "12", "variables": { "name": "Invalid" } }
             ]
         });
-        let (st, res) = json_req(&app, Method::POST, "/api/messages/bulk", Some(bulk), None).await;
+        let (st, _, res) = req_full(
+            &app,
+            Method::POST,
+            "/api/messages/bulk",
+            Some(bulk),
+            None,
+            Some(&cookie),
+        )
+        .await;
         assert_eq!(st, StatusCode::CREATED);
         assert_eq!(res["enqueued"], 1);
         assert_eq!(res["rejected"].as_array().unwrap().len(), 1);
         assert_eq!(res["campaign"]["auto_failover"], false);
+
+        let camp_tpl: String = sqlx::query_scalar("SELECT template_text FROM campaigns LIMIT 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(camp_tpl, "");
     }
 
     #[tokio::test]
     async fn api_resolves_sender_by_phone_and_persists_auto_failover() {
         let (app, state) = test_app().await;
+        let cookie = setup_with_password_cookie(&app, "secret123").await;
         let now = chrono::Utc::now().to_rfc3339();
         sqlx::query(
             "INSERT INTO devices (id, label, phone_number, jid, gowa_state, created_at, updated_at) VALUES ('wa-slot-2', 'Marketing 2', '628222000333', '628222000333:1@s.whatsapp.net', 'logged_in', ?, ?)",
@@ -434,7 +624,7 @@ mod tests {
         .await
         .unwrap();
 
-        let (st, msg) = json_req(
+        let (st, _, msg) = req_full(
             &app,
             Method::POST,
             "/api/messages",
@@ -445,6 +635,7 @@ mod tests {
                 "auto_failover": true
             })),
             None,
+            Some(&cookie),
         )
         .await;
         assert_eq!(st, StatusCode::CREATED);
@@ -453,202 +644,319 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_key_protection_and_native_device_endpoints_work() {
+    async fn password_login_and_multi_api_keys_separation_work() {
         let (app, _state) = test_app().await;
 
-        // Enable API key via settings
-        let (st, _) = json_req(
-            &app,
-            Method::PUT,
-            "/api/settings",
-            Some(json!({ "api_key": "secret-token-99" })),
-            None,
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-
-        // Unauthenticated /api/stats must fail with 401
-        let (st, _) = json_req(&app, Method::GET, "/api/stats", None, None).await;
-        assert_eq!(st, StatusCode::UNAUTHORIZED);
-
-        // Authenticated /api/stats succeeds
-        let (st, _) = json_req(
-            &app,
-            Method::GET,
-            "/api/stats",
-            None,
-            Some("secret-token-99"),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-
-        // Health reports pure-rust mode
-        let (st, health) = json_req(&app, Method::GET, "/api/health", None, None).await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(health["mode"], "pure-rust");
-
-        // Create native WhatsApp device, inspect pairing, request pair code, and delete
-        let (st, dev) = json_req(
-            &app,
-            Method::POST,
-            "/api/devices",
-            Some(json!({ "id": "dev-1", "label": "WA Utama" })),
-            Some("secret-token-99"),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CREATED);
-        assert_eq!(dev["id"], "dev-1");
-        assert_eq!(dev["gowa_state"], "connecting");
-
-        let (st, pairing) = json_req(
-            &app,
-            Method::GET,
-            "/api/devices/dev-1/pairing",
-            None,
-            Some("secret-token-99"),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(pairing["status"], "qr_ready");
-
-        let (st, pair_res) = json_req(
-            &app,
-            Method::POST,
-            "/api/devices/dev-1/pair-code",
-            Some(json!({ "phone_number": "081234567890" })),
-            Some("secret-token-99"),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(pair_res["pairing_code"], "9876-5432");
-
-        let (st, del_res) = json_req(
-            &app,
-            Method::DELETE,
-            "/api/devices/dev-1",
-            None,
-            Some("secret-token-99"),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(del_res["deleted"], true);
-    }
-
-    #[tokio::test]
-    async fn first_setup_and_device_scoped_api_key_work() {
-        let (app, _state) = test_app().await;
-
-        // Before setup completes, /api/auth/status & /api/setup show setup_completed = false
+        // Before setup completes: auth status shows setup_completed = false
         let (st, auth0) = json_req(&app, Method::GET, "/api/auth/status", None, None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(auth0["setup_completed"], false);
+        assert_eq!(auth0["authenticated"], false);
 
-        let (st, setup_res) = json_req(
+        // Short password (< 6 chars) must be rejected
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/setup/complete",
+            Some(json!({ "admin_password": "123" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Complete setup with dashboard password + optional initial API key
+        let (st, setup_hdrs, setup_res) = req_full(
             &app,
             Method::POST,
             "/api/setup/complete",
             Some(json!({
+                "admin_password": "DashPassword!99",
                 "wa_device_name": "Gateway Kantor",
                 "default_country_code": "62",
                 "timezone": "Asia/Jakarta",
-                "api_key": "master-key-001",
-                "delay_min_ms": 2000,
-                "delay_max_ms": 5000
+                "initial_api_key_name": "Backend Utama"
             })),
+            None,
             None,
         )
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(setup_res["setup_completed"], true);
-        assert_eq!(setup_res["wa_device_name"], "Gateway Kantor");
+        assert_eq!(setup_res["has_admin_password"], true);
+        let initial_raw_key = setup_res["initial_api_key"]["raw_key"]
+            .as_str()
+            .expect("initial raw api key returned once")
+            .to_string();
+        assert!(initial_raw_key.starts_with("alb_"));
+        let setup_cookie = extract_cookie_pair(&setup_hdrs).expect("cookie set on setup");
 
         // Setup cannot be re-run publicly after completion
         let (st, _) = json_req(
             &app,
             Method::POST,
             "/api/setup/complete",
-            Some(json!({ "api_key": "hijack" })),
+            Some(json!({ "admin_password": "hijack999" })),
             None,
         )
         .await;
         assert_eq!(st, StatusCode::CONFLICT);
 
-        // Create two devices, giving dev-1 a dedicated Device API Key & webhook settings
+        // Critical guarantee: sending an API Key to dashboard auth/login MUST NOT grant web login!
         let (st, _) = json_req(
             &app,
             Method::POST,
-            "/api/devices",
-            Some(json!({
-                "id": "dev-1",
-                "label": "WA CS",
-                "auto_connect": false,
-                "device_api_key": "dev-only-token-1",
-                "webhook_enabled": true,
-                "webhook_url": "https://example.invalid/hook",
-                "webhook_api_key": "out-api-key-1",
-                "webhook_secret": "hmac-secret-1"
-            })),
-            Some("master-key-001"),
+            "/api/auth/login",
+            Some(json!({ "password": initial_raw_key })),
+            None,
         )
         .await;
-        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-        let (st, _) = json_req(
+        // auth_status ignores X-API-Key headers and checks only web session cookies
+        let (st, status_with_key_only) = json_req(
             &app,
-            Method::POST,
-            "/api/devices",
-            Some(json!({
-                "id": "dev-2",
-                "label": "WA Marketing",
-                "auto_connect": false
-            })),
-            Some("master-key-001"),
+            Method::GET,
+            "/api/auth/status",
+            None,
+            Some(&initial_raw_key),
         )
         .await;
-        assert_eq!(st, StatusCode::CREATED);
-
-        // Device-scoped key identifies as "device" and cannot read /api/settings
-        let (st, auth_dev) =
-            json_req(&app, Method::GET, "/api/auth/status", None, Some("dev-only-token-1")).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(auth_dev["authorized"], true);
-        assert_eq!(auth_dev["access_scope"], "device");
-        assert_eq!(auth_dev["scoped_device_id"], "dev-1");
+        assert_eq!(status_with_key_only["authenticated"], false);
 
-        let (st, _) =
-            json_req(&app, Method::GET, "/api/settings", None, Some("dev-only-token-1")).await;
-        assert_eq!(st, StatusCode::FORBIDDEN);
-
-        // Device-scoped key cannot send using dev-2
-        let (st, _) = json_req(
+        // Logout invalidates the setup cookie, then login with password restores session
+        let (st, logout_hdrs, _) = req_full(
             &app,
             Method::POST,
-            "/api/messages",
+            "/api/auth/logout",
+            None,
+            None,
+            Some(&setup_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let cleared = extract_cookie_pair(&logout_hdrs).unwrap();
+        assert!(cleared.ends_with('='));
+
+        let (st, _, _) = req_full(
+            &app,
+            Method::GET,
+            "/api/stats",
+            None,
+            None,
+            Some(&setup_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, login_hdrs, _) = req_full(
+            &app,
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({ "password": "DashPassword!99" })),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let admin_cookie = extract_cookie_pair(&login_hdrs).expect("fresh login cookie");
+
+        let (st, _, status_logged_in) = req_full(
+            &app,
+            Method::GET,
+            "/api/auth/status",
+            None,
+            None,
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(status_logged_in["authenticated"], true);
+
+        // Create 3 WA devices as logged-in admin
+        for (id, label) in [
+            ("dev-1", "WA CS 1"),
+            ("dev-2", "WA Marketing"),
+            ("dev-3", "WA Finance"),
+        ] {
+            let (st, _, _) = req_full(
+                &app,
+                Method::POST,
+                "/api/devices",
+                Some(json!({ "id": id, "label": label, "auto_connect": false })),
+                None,
+                Some(&admin_cookie),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+        }
+
+        // Create two additional scoped API keys while initial master key also remains active
+        let (st, _, scoped_single) = req_full(
+            &app,
+            Method::POST,
+            "/api/keys",
             Some(json!({
-                "phone": "081234567890",
-                "message": "Tes silang",
-                "device_id": "dev-2"
+                "name": "Toko CS",
+                "role": "scoped",
+                "allowed_device_ids": ["dev-1"]
             })),
-            Some("dev-only-token-1"),
+            None,
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let key_single_id = scoped_single["key"]["id"].as_str().unwrap().to_string();
+        let key_single_raw = scoped_single["raw_key"].as_str().unwrap().to_string();
+
+        let (st, _, scoped_multi) = req_full(
+            &app,
+            Method::POST,
+            "/api/keys",
+            Some(json!({
+                "name": "CRM CS + Marketing",
+                "role": "scoped",
+                "allowed_device_ids": ["dev-1", "dev-2"]
+            })),
+            None,
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let key_multi_raw = scoped_multi["raw_key"].as_str().unwrap().to_string();
+
+        // API keys (even master) CANNOT manage dashboard keys or change dashboard password
+        let (st, _) = json_req(&app, Method::GET, "/api/keys", None, Some(&initial_raw_key)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = json_req(
+            &app,
+            Method::PUT,
+            "/api/auth/password",
+            Some(json!({ "current_password": "DashPassword!99", "new_password": "NewPass123" })),
+            Some(&initial_raw_key),
         )
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
 
-        // Device-scoped key automatically pins messages to dev-1 and disables auto_failover
-        let (st, enq) = json_req(
+        // Master API key works on device pairing & gateway endpoints
+        let (st, pairing) = json_req(
+            &app,
+            Method::GET,
+            "/api/devices/dev-1/pairing",
+            None,
+            Some(&initial_raw_key),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(pairing["status"], "idle");
+
+        // Single-device scoped key rejects cross-device send and /api/settings
+        let (st, _) = json_req(&app, Method::GET, "/api/settings", None, Some(&key_single_raw)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(json!({ "phone": "081234567890", "message": "Silang", "device_id": "dev-2" })),
+            Some(&key_single_raw),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, m_dev1) = json_req(
             &app,
             Method::POST,
             "/api/messages",
             Some(json!({
                 "phone": "081234567890",
-                "message": "Halo dari token device",
+                "message": "Halo dari key CS",
                 "auto_failover": true
             })),
-            Some("dev-only-token-1"),
+            Some(&key_single_raw),
         )
         .await;
         assert_eq!(st, StatusCode::CREATED);
-        assert_eq!(enq["requested_device_id"], "dev-1");
-        assert_eq!(enq["auto_failover"], false);
+        assert_eq!(m_dev1["requested_device_id"], "dev-1");
+        assert_eq!(m_dev1["auto_failover"], false);
+
+        // Multi-device scoped key works for dev-2, rejects dev-3, lists only dev-1 & dev-2
+        let (st, m_dev2) = json_req(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(json!({ "phone": "081234567891", "message": "Halo promo", "device_id": "dev-2" })),
+            Some(&key_multi_raw),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(m_dev2["requested_device_id"], "dev-2");
+
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(json!({ "phone": "081234567892", "message": "Finance", "device_id": "dev-3" })),
+            Some(&key_multi_raw),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, devs_for_multi) =
+            json_req(&app, Method::GET, "/api/devices", None, Some(&key_multi_raw)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(devs_for_multi.as_array().unwrap().len(), 2);
+
+        // Disabling an API key immediately yields 401
+        let (st, _, updated_k) = req_full(
+            &app,
+            Method::PATCH,
+            &format!("/api/keys/{key_single_id}"),
+            Some(json!({ "enabled": false })),
+            None,
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated_k["enabled"], false);
+
+        let (st, _) = json_req(&app, Method::GET, "/api/devices", None, Some(&key_single_raw)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // Change dashboard password as WebAdmin and verify old password fails while new password logs in
+        let (st, _, _) = req_full(
+            &app,
+            Method::PUT,
+            "/api/auth/password",
+            Some(json!({
+                "current_password": "DashPassword!99",
+                "new_password": "NewDashPassword!42"
+            })),
+            None,
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({ "password": "DashPassword!99" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, _, _) = req_full(
+            &app,
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({ "password": "NewDashPassword!42" })),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
     }
 }

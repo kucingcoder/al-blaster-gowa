@@ -18,12 +18,14 @@ use whatsapp_rust::wacore::download::MediaType;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::types::events::EventKind;
 use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
+use whatsapp_rust::{CacheConfig, CacheEntryConfig};
 use whatsapp_rust_sqlite_storage::SqliteStore;
 
 const MAX_MEDIA_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct WaSendSuccess {
+    #[allow(dead_code)]
     pub message_id: Option<String>,
 }
 
@@ -391,9 +393,16 @@ impl WaGateway for NativeWaGateway {
             .to_str()
             .ok_or_else(|| "Path file session tidak valid UTF-8".to_string())?;
 
-        let store = SqliteStore::new(db_path_str)
+        let raw_store = SqliteStore::new(db_path_str)
             .await
             .map_err(|e| format!("Gagal membuka session store SQLite untuk '{device_id}': {e}"))?;
+        // Remove any legacy stored sent/pending protocol message payloads while preserving Signal credentials.
+        {
+            use whatsapp_rust::wacore::store::traits::ProtocolStore as _;
+            let _ = raw_store.delete_expired_sent_messages(i64::MAX).await;
+            let _ = raw_store.delete_expired_pending_inbound(i64::MAX).await;
+        }
+        let store = NoMessageDiskBackend(raw_store);
 
         let now_str = Utc::now().to_rfc3339();
         let _ = sqlx::query("UPDATE devices SET gowa_state = 'connecting', updated_at = ? WHERE id = ?")
@@ -422,12 +431,36 @@ impl WaGateway for NativeWaGateway {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| self.device_display_name.clone());
 
+        let mut cache_config = CacheConfig::default();
+        // Keep short-lived E2EE retry payload strictly in RAM so nothing touches disk.
+        cache_config.recent_messages =
+            CacheEntryConfig::new(Some(std::time::Duration::from_secs(300)), 500);
+
+        let no_history_config = wa::device_props::HistorySyncConfig {
+            full_sync_days_limit: Some(0),
+            full_sync_size_mb_limit: Some(0),
+            storage_quota_mb: Some(0),
+            recent_sync_days_limit: Some(0),
+            inline_initial_payload_in_e2_ee_msg: Some(false),
+            support_call_log_history: Some(false),
+            support_bot_user_agent_chat_history: Some(false),
+            support_cag_reactions_and_polls: Some(false),
+            support_biz_hosted_msg: Some(false),
+            support_recent_sync_chunk_message_count_tuning: Some(false),
+            support_hosted_group_msg: Some(false),
+            support_fbid_bot_chat_history: Some(false),
+            ..Default::default()
+        };
+
         let mut builder = Bot::builder()
             .with_backend(store)
+            .with_cache_config(cache_config)
             .with_device_props(
                 DevicePropsOverride::new()
                     .with_os(live_device_name)
-                    .with_platform_type(PlatformType::CHROME),
+                    .with_platform_type(PlatformType::CHROME)
+                    .with_require_full_sync(false)
+                    .with_history_sync_config(no_history_config),
             )
             .skip_history_sync()
             .with_event_delivery(EventDelivery::Ordered { capacity: 128 });
@@ -622,15 +655,21 @@ impl WaGateway for NativeWaGateway {
             guard.drain().collect()
         };
 
-        for (id, session) in sessions {
+        futures::future::join_all(sessions.into_iter().map(|(id, mut session)| async move {
             info!("Menutup sesi WhatsApp '{id}' dengan aman...");
-            session.client.disconnect().await;
             let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                session.handle.shutdown(),
+                std::time::Duration::from_secs(2),
+                session.client.disconnect(),
             )
             .await;
-        }
+            if tokio::time::timeout(std::time::Duration::from_secs(1), &mut session.handle)
+                .await
+                .is_err()
+            {
+                session.handle.abort();
+            }
+        }))
+        .await;
     }
 }
 
@@ -1068,14 +1107,28 @@ impl NativeWaGateway {
                 }
             }
             Event::Messages(batch) => {
-                crate::webhook::handle_inbound_batch(
-                    self.pool.clone(),
-                    self.http.clone(),
-                    self.events_tx.clone(),
-                    device_id.to_string(),
-                    batch,
+                // Only inspect/forward live incoming batches if this device explicitly configured a webhook.
+                let has_webhook: bool = sqlx::query_scalar(
+                    "SELECT CASE WHEN webhook_enabled = 1 AND webhook_url != '' THEN 1 ELSE 0 END FROM devices WHERE id = ?",
                 )
-                .await;
+                .bind(device_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                    == 1;
+
+                if has_webhook {
+                    crate::webhook::forward_inbound_batch(
+                        self.pool.clone(),
+                        self.http.clone(),
+                        self.events_tx.clone(),
+                        device_id.to_string(),
+                        batch,
+                    )
+                    .await;
+                }
             }
             _ => {}
         }
@@ -1218,5 +1271,293 @@ fn classify_send_error(err: SendError) -> WaSendError {
                 WaSendError::Transient(msg)
             }
         }
+    }
+}
+
+/// Delegating backend wrapper that persists Noise/Signal session keys & device identity
+/// while keeping sent/inbound message payloads & message secrets off disk completely.
+struct NoMessageDiskBackend(SqliteStore);
+
+use whatsapp_rust::bytes::Bytes;
+use whatsapp_rust::wacore::appstate::hash::HashState;
+use whatsapp_rust::wacore::appstate::processor::AppStateMutationMAC;
+use whatsapp_rust::wacore::store::Device as WacoreDevice;
+use whatsapp_rust::wacore::store::error::Result as StoreResult;
+use whatsapp_rust::wacore::store::traits::{
+    AppStateSyncKey, AppSyncStore, DeviceListRecord, DeviceStore, LidPnMappingEntry,
+    MsgSecretEntry, MsgSecretStore, PendingInboundKey, PendingInboundRow, ProtocolStore,
+    SignalStore, TcTokenEntry,
+};
+
+#[async_trait]
+impl SignalStore for NoMessageDiskBackend {
+    async fn put_identity(&self, address: &str, key: [u8; 32]) -> StoreResult<()> {
+        self.0.put_identity(address, key).await
+    }
+    async fn put_identities_batch(&self, identities: &[(Arc<str>, [u8; 32])]) -> StoreResult<()> {
+        self.0.put_identities_batch(identities).await
+    }
+    async fn load_identity(&self, address: &str) -> StoreResult<Option<[u8; 32]>> {
+        self.0.load_identity(address).await
+    }
+    async fn delete_identity(&self, address: &str) -> StoreResult<()> {
+        self.0.delete_identity(address).await
+    }
+    async fn get_session(&self, address: &str) -> StoreResult<Option<Bytes>> {
+        self.0.get_session(address).await
+    }
+    async fn put_session(&self, address: &str, session: &[u8]) -> StoreResult<()> {
+        self.0.put_session(address, session).await
+    }
+    async fn put_sessions_batch(&self, sessions: &[(Arc<str>, Bytes)]) -> StoreResult<()> {
+        self.0.put_sessions_batch(sessions).await
+    }
+    async fn delete_session(&self, address: &str) -> StoreResult<()> {
+        self.0.delete_session(address).await
+    }
+    async fn has_session(&self, address: &str) -> StoreResult<bool> {
+        self.0.has_session(address).await
+    }
+    async fn has_signal_state_for_user(&self, user: &str) -> StoreResult<bool> {
+        self.0.has_signal_state_for_user(user).await
+    }
+    async fn store_prekey(&self, id: u32, record: &[u8], uploaded: bool) -> StoreResult<()> {
+        self.0.store_prekey(id, record, uploaded).await
+    }
+    async fn store_prekeys_batch(&self, keys: &[(u32, Bytes)], uploaded: bool) -> StoreResult<()> {
+        self.0.store_prekeys_batch(keys, uploaded).await
+    }
+    async fn load_prekey(&self, id: u32) -> StoreResult<Option<Bytes>> {
+        self.0.load_prekey(id).await
+    }
+    async fn load_prekeys_batch(&self, ids: &[u32]) -> StoreResult<Vec<(u32, Bytes)>> {
+        self.0.load_prekeys_batch(ids).await
+    }
+    async fn mark_prekeys_uploaded(&self, ids: &[u32]) -> StoreResult<()> {
+        self.0.mark_prekeys_uploaded(ids).await
+    }
+    async fn remove_prekey(&self, id: u32) -> StoreResult<()> {
+        self.0.remove_prekey(id).await
+    }
+    async fn get_max_prekey_id(&self) -> StoreResult<u32> {
+        self.0.get_max_prekey_id().await
+    }
+    async fn store_signed_prekey(&self, id: u32, record: &[u8]) -> StoreResult<()> {
+        self.0.store_signed_prekey(id, record).await
+    }
+    async fn load_signed_prekey(&self, id: u32) -> StoreResult<Option<Vec<u8>>> {
+        self.0.load_signed_prekey(id).await
+    }
+    async fn load_all_signed_prekeys(&self) -> StoreResult<Vec<(u32, Vec<u8>)>> {
+        self.0.load_all_signed_prekeys().await
+    }
+    async fn remove_signed_prekey(&self, id: u32) -> StoreResult<()> {
+        self.0.remove_signed_prekey(id).await
+    }
+    async fn put_sender_key(&self, address: &str, record: &[u8]) -> StoreResult<()> {
+        self.0.put_sender_key(address, record).await
+    }
+    async fn put_sender_keys_batch(&self, sender_keys: &[(Arc<str>, Bytes)]) -> StoreResult<()> {
+        self.0.put_sender_keys_batch(sender_keys).await
+    }
+    async fn get_sender_key(&self, address: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.0.get_sender_key(address).await
+    }
+    async fn delete_sender_key(&self, address: &str) -> StoreResult<()> {
+        self.0.delete_sender_key(address).await
+    }
+}
+
+#[async_trait]
+impl AppSyncStore for NoMessageDiskBackend {
+    async fn get_sync_key(&self, key_id: &[u8]) -> StoreResult<Option<AppStateSyncKey>> {
+        self.0.get_sync_key(key_id).await
+    }
+    async fn set_sync_key(&self, key_id: &[u8], key: AppStateSyncKey) -> StoreResult<()> {
+        self.0.set_sync_key(key_id, key).await
+    }
+    async fn get_version(&self, name: &str) -> StoreResult<HashState> {
+        self.0.get_version(name).await
+    }
+    async fn set_version(&self, name: &str, state: HashState) -> StoreResult<()> {
+        self.0.set_version(name, state).await
+    }
+    async fn put_mutation_macs(
+        &self,
+        name: &str,
+        version: u64,
+        mutations: &[AppStateMutationMAC],
+    ) -> StoreResult<()> {
+        self.0.put_mutation_macs(name, version, mutations).await
+    }
+    async fn get_mutation_mac(&self, name: &str, index_mac: &[u8]) -> StoreResult<Option<Vec<u8>>> {
+        self.0.get_mutation_mac(name, index_mac).await
+    }
+    async fn get_mutation_macs(
+        &self,
+        name: &str,
+        index_macs: &[[u8; 32]],
+    ) -> StoreResult<HashMap<[u8; 32], Vec<u8>>> {
+        self.0.get_mutation_macs(name, index_macs).await
+    }
+    async fn delete_mutation_macs(&self, name: &str, index_macs: &[Vec<u8>]) -> StoreResult<()> {
+        self.0.delete_mutation_macs(name, index_macs).await
+    }
+    async fn clear_mutation_macs(&self, name: &str) -> StoreResult<()> {
+        self.0.clear_mutation_macs(name).await
+    }
+    async fn get_latest_sync_key_id(&self) -> StoreResult<Option<Vec<u8>>> {
+        self.0.get_latest_sync_key_id().await
+    }
+}
+
+#[async_trait]
+impl ProtocolStore for NoMessageDiskBackend {
+    async fn get_sender_key_devices(&self, group_jid: &str) -> StoreResult<Vec<(String, bool)>> {
+        self.0.get_sender_key_devices(group_jid).await
+    }
+    async fn set_sender_key_status(&self, group_jid: &str, entries: &[(&str, bool)]) -> StoreResult<()> {
+        self.0.set_sender_key_status(group_jid, entries).await
+    }
+    async fn clear_sender_key_devices(&self, group_jid: &str) -> StoreResult<()> {
+        self.0.clear_sender_key_devices(group_jid).await
+    }
+    async fn delete_sender_key_device_rows(&self, device_jids: &[&str]) -> StoreResult<()> {
+        self.0.delete_sender_key_device_rows(device_jids).await
+    }
+    async fn clear_all_sender_key_devices(&self) -> StoreResult<()> {
+        self.0.clear_all_sender_key_devices().await
+    }
+    async fn get_lid_mapping(&self, lid: &str) -> StoreResult<Option<LidPnMappingEntry>> {
+        self.0.get_lid_mapping(lid).await
+    }
+    async fn get_pn_mapping(&self, phone: &str) -> StoreResult<Option<LidPnMappingEntry>> {
+        self.0.get_pn_mapping(phone).await
+    }
+    async fn put_lid_mapping(&self, entry: &LidPnMappingEntry) -> StoreResult<()> {
+        self.0.put_lid_mapping(entry).await
+    }
+    async fn put_lid_mappings(&self, entries: &[LidPnMappingEntry]) -> StoreResult<()> {
+        self.0.put_lid_mappings(entries).await
+    }
+    async fn get_all_lid_mappings(&self) -> StoreResult<Vec<LidPnMappingEntry>> {
+        self.0.get_all_lid_mappings().await
+    }
+    async fn save_base_key(&self, address: &str, message_id: &str, base_key: &[u8]) -> StoreResult<()> {
+        self.0.save_base_key(address, message_id, base_key).await
+    }
+    async fn has_same_base_key(
+        &self,
+        address: &str,
+        message_id: &str,
+        current_base_key: &[u8],
+    ) -> StoreResult<bool> {
+        self.0.has_same_base_key(address, message_id, current_base_key).await
+    }
+    async fn delete_base_key(&self, address: &str, message_id: &str) -> StoreResult<()> {
+        self.0.delete_base_key(address, message_id).await
+    }
+    async fn update_device_list(&self, record: DeviceListRecord) -> StoreResult<()> {
+        self.0.update_device_list(record).await
+    }
+    async fn update_device_lists(&self, records: Vec<DeviceListRecord>) -> StoreResult<()> {
+        self.0.update_device_lists(records).await
+    }
+    async fn get_devices(&self, user: &str) -> StoreResult<Option<DeviceListRecord>> {
+        self.0.get_devices(user).await
+    }
+    async fn delete_devices(&self, user: &str) -> StoreResult<()> {
+        self.0.delete_devices(user).await
+    }
+    async fn get_group_metadata(&self, group_jid: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.0.get_group_metadata(group_jid).await
+    }
+    async fn put_group_metadata(&self, group_jid: &str, blob: &[u8]) -> StoreResult<()> {
+        self.0.put_group_metadata(group_jid, blob).await
+    }
+    async fn delete_group_metadata(&self, group_jid: &str) -> StoreResult<()> {
+        self.0.delete_group_metadata(group_jid).await
+    }
+    async fn get_tc_token(&self, jid: &str) -> StoreResult<Option<TcTokenEntry>> {
+        self.0.get_tc_token(jid).await
+    }
+    async fn put_tc_token(&self, jid: &str, entry: &TcTokenEntry) -> StoreResult<()> {
+        self.0.put_tc_token(jid, entry).await
+    }
+    async fn delete_tc_token(&self, jid: &str) -> StoreResult<()> {
+        self.0.delete_tc_token(jid).await
+    }
+    async fn get_all_tc_token_jids(&self) -> StoreResult<Vec<String>> {
+        self.0.get_all_tc_token_jids().await
+    }
+    async fn delete_expired_tc_tokens(&self, token_cutoff: i64, sender_cutoff: i64) -> StoreResult<u32> {
+        self.0.delete_expired_tc_tokens(token_cutoff, sender_cutoff).await
+    }
+    async fn touch_tc_token_sender_timestamp(&self, jid: &str, sender_timestamp: i64) -> StoreResult<()> {
+        self.0.touch_tc_token_sender_timestamp(jid, sender_timestamp).await
+    }
+    async fn store_received_tc_token(&self, jid: &str, token: &[u8], token_timestamp: i64) -> StoreResult<()> {
+        self.0.store_received_tc_token(jid, token, token_timestamp).await
+    }
+    async fn store_sent_message(&self, _chat_jid: &str, _message_id: &str, _payload: &[u8]) -> StoreResult<()> {
+        // Never write sent message payloads to SQLite session store; L1 RAM cache handles short retries.
+        Ok(())
+    }
+    async fn take_sent_message(&self, _chat_jid: &str, _message_id: &str) -> StoreResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    async fn delete_expired_sent_messages(&self, _cutoff_timestamp: i64) -> StoreResult<u32> {
+        Ok(0)
+    }
+    async fn store_pending_inbound(&self, _chat: &str, _sender: &str, _id: &str, _message: &[u8]) -> StoreResult<()> {
+        Ok(())
+    }
+    async fn get_pending_inbound(&self, _chat: &str, _sender: &str, _id: &str) -> StoreResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    async fn delete_pending_inbound(&self, _chat: &str, _sender: &str, _id: &str) -> StoreResult<()> {
+        Ok(())
+    }
+    async fn delete_expired_pending_inbound(&self, _cutoff_timestamp: i64) -> StoreResult<u32> {
+        Ok(0)
+    }
+    async fn store_pending_inbound_batch(&self, _rows: &[PendingInboundRow<'_>]) -> StoreResult<()> {
+        Ok(())
+    }
+    async fn delete_pending_inbound_batch(&self, _keys: &[PendingInboundKey<'_>]) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DeviceStore for NoMessageDiskBackend {
+    async fn save(&self, device: &WacoreDevice) -> StoreResult<()> {
+        self.0.save(device).await
+    }
+    async fn load(&self) -> StoreResult<Option<WacoreDevice>> {
+        self.0.load().await
+    }
+    async fn exists(&self) -> StoreResult<bool> {
+        self.0.exists().await
+    }
+    async fn create(&self) -> StoreResult<i32> {
+        self.0.create().await
+    }
+    async fn snapshot_db(&self, _name: &str, _extra_content: Option<&[u8]>) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MsgSecretStore for NoMessageDiskBackend {
+    async fn put_msg_secrets(&self, entries: Vec<MsgSecretEntry>) -> StoreResult<usize> {
+        // Never persist per-message secrets/metadata to session storage.
+        Ok(entries.len())
+    }
+    async fn get_msg_secret(&self, _chat: &str, _sender: &str, _msg_id: &str) -> StoreResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    async fn delete_expired_msg_secrets(&self, _cutoff_timestamp: i64) -> StoreResult<u32> {
+        Ok(0)
     }
 }

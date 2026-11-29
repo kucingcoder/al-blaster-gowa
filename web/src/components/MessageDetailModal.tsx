@@ -105,22 +105,9 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
             </div>
           </div>
 
-          <div>
-            <strong>Template Asli</strong>
-            <div className="preview-box">{message.template_text || '(kosong)'}</div>
+          <div className="status-pill neutral" style={{ justifyContent: 'flex-start' }}>
+            Mode Pass-Through Aktif: isi pesan dan variabel tidak disimpan atau ditampilkan di dashboard, dan antrian dihapus otomatis setelah selesai.
           </div>
-
-          <div>
-            <strong>Teks Final yang Dikirim</strong>
-            <div className="preview-box">{message.rendered_text || '(belum dirender/dikirim)'}</div>
-          </div>
-
-          {message.media_url ? (
-            <div>
-              <strong>Media URL ({message.message_type})</strong>
-              <div className="mono">{message.media_url}</div>
-            </div>
-          ) : null}
 
           {message.last_error ? (
             <div>
