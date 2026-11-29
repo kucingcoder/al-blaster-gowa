@@ -24,6 +24,7 @@ case "$1" in
         fi
 
         rm -f "$APP_DIR/al-blaster.db" "$APP_DIR/al-blaster.db-wal" "$APP_DIR/al-blaster.db-shm"
+        rm -rf "$APP_DIR/sessions"
         rmdir "$APP_DIR" >/dev/null 2>&1 || true
 
         if getent passwd "$APP_USER" >/dev/null 2>&1; then

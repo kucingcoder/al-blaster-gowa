@@ -1,15 +1,22 @@
 import type {
   ActivityLog,
+  AuthStatusResponse,
   BulkEnqueueResponse,
   Campaign,
+  CompleteSetupPayload,
+  CreateDevicePayload,
   DashboardStats,
   Device,
-  GowaHealthResult,
+  InboundMessage,
   LiveEvent,
   Message,
+  PaginatedInboundMessages,
   PaginatedMessages,
+  PairCodePayload,
+  PairingSnapshot,
   RecipientInput,
   SettingsPublic,
+  UpdateDevicePayload,
   UpdateSettingsPayload,
 } from './types';
 
@@ -70,8 +77,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  authStatus: () =>
-    request<{ auth_required: boolean; authorized: boolean }>('/auth/status'),
+  authStatus: () => request<AuthStatusResponse>('/auth/status'),
+
+  getSetup: () =>
+    request<{ setup_completed: boolean; defaults: SettingsPublic }>('/setup'),
+
+  completeSetup: (payload: CompleteSetupPayload) =>
+    request<SettingsPublic>('/setup/complete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getStats: () => request<DashboardStats>('/stats'),
 
@@ -83,27 +98,79 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  testGowa: () => request<GowaHealthResult>('/settings/test-gowa', { method: 'POST' }),
-
   listDevices: () => request<Device[]>('/devices'),
+
+  createDevice: (payload: CreateDevicePayload) =>
+    request<Device>('/devices', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   syncDevices: () => request<Device[]>('/devices/sync', { method: 'POST' }),
 
-  updateDevice: (
-    id: string,
-    payload: {
-      label?: string;
-      enabled?: boolean;
-      daily_limit_override?: number | null;
-      clear_cooldown?: boolean;
-      clear_timelock?: boolean;
-      reset_errors?: boolean;
-    },
-  ) =>
+  connectDevice: (id: string) =>
+    request<PairingSnapshot>(`/devices/${encodeURIComponent(id)}/connect`, { method: 'POST' }),
+
+  disconnectDevice: (id: string) =>
+    request<{ disconnected: boolean; id: string }>(
+      `/devices/${encodeURIComponent(id)}/disconnect`,
+      { method: 'POST' },
+    ),
+
+  logoutDevice: (id: string) =>
+    request<{ logged_out: boolean; id: string }>(
+      `/devices/${encodeURIComponent(id)}/logout`,
+      { method: 'POST' },
+    ),
+
+  deleteDevice: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/devices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  pairCodeDevice: (id: string, payload: PairCodePayload) =>
+    request<{ device_id: string; pairing_code: string; pairing: PairingSnapshot | null }>(
+      `/devices/${encodeURIComponent(id)}/pair-code`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getDevicePairing: (id: string) =>
+    request<PairingSnapshot>(`/devices/${encodeURIComponent(id)}/pairing`),
+
+  updateDevice: (id: string, payload: UpdateDevicePayload) =>
     request<Device>(`/devices/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  testDeviceWebhook: (id: string) =>
+    request<{ ok: boolean; http_status: number | null; detail: string }>(
+      `/devices/${encodeURIComponent(id)}/test-webhook`,
+      { method: 'POST' },
+    ),
+
+  listInbound: (params: {
+    device_id?: string;
+    status?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params.device_id) sp.set('device_id', params.device_id);
+    if (params.status && params.status !== 'all') sp.set('status', params.status);
+    if (params.search) sp.set('search', params.search);
+    if (params.limit != null) sp.set('limit', String(params.limit));
+    if (params.offset != null) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<PaginatedInboundMessages>(`/inbound${qs ? `?${qs}` : ''}`);
+  },
+
+  retryInboundWebhook: (id: number) =>
+    request<InboundMessage>(`/inbound/${id}/retry-webhook`, { method: 'POST' }),
 
   listMessages: (params: {
     status?: string;
@@ -198,7 +265,7 @@ export function subscribeEvents(
       const parsed = JSON.parse(msg.data) as LiveEvent;
       onEvent(parsed);
     } catch {
-      // ignore malformed keepalive
+      // ignore heartbeat/invalid event
     }
   };
 

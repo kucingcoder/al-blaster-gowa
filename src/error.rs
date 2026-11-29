@@ -14,13 +14,16 @@ pub enum AppError {
     #[error("Unauthorized: {0}")]
     Unauthorized(String),
 
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
+
     #[error("Data tidak ditemukan: {0}")]
     NotFound(String),
 
     #[error("Konflik data: {0}")]
     Conflict(String),
 
-    #[error("Kesalahan kurir GoWA: {0}")]
+    #[error("Kesalahan gateway WhatsApp: {0}")]
     CourierError(String),
 
     #[error("Kesalahan database: {0}")]
@@ -35,6 +38,7 @@ impl IntoResponse for AppError {
         let (status, code) = match &self {
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, "BAD_REQUEST"),
             AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+            AppError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
             AppError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             AppError::CourierError(_) => (StatusCode::BAD_GATEWAY, "COURIER_ERROR"),

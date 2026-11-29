@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, setStoredApiKey } from '../api';
-import type { GowaHealthResult, SettingsPublic } from '../types';
+import type { SettingsPublic } from '../types';
 
 interface SettingsPanelProps {
   settings: SettingsPublic | null;
@@ -9,12 +9,11 @@ interface SettingsPanelProps {
 }
 
 export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps) {
-  const [gowaUrl, setGowaUrl] = useState('http://localhost:3000');
-  const [gowaUser, setGowaUser] = useState('');
-  const [gowaPass, setGowaPass] = useState('');
-  const [gowaDefaultDev, setGowaDefaultDev] = useState('');
+  const [waDeviceName, setWaDeviceName] = useState('al-blaster');
+  const [webhookTimeoutSec, setWebhookTimeoutSec] = useState(15);
+  const [defaultDev, setDefaultDev] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [webhookSecret, setWebhookSecret] = useState('');
+  const [clearApiKey, setClearApiKey] = useState(false);
   const [countryCode, setCountryCode] = useState('62');
   const [delayMinMs, setDelayMinMs] = useState(4000);
   const [delayMaxMs, setDelayMaxMs] = useState(12000);
@@ -33,14 +32,12 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
   const [autoPauseThreshold, setAutoPauseThreshold] = useState(5);
 
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [probe, setProbe] = useState<GowaHealthResult | null>(null);
 
   useEffect(() => {
     if (!settings) return;
-    setGowaUrl(settings.gowa_base_url);
-    setGowaUser(settings.gowa_username);
-    setGowaDefaultDev(settings.gowa_default_device_id);
+    setWaDeviceName(settings.wa_device_name || 'al-blaster');
+    setWebhookTimeoutSec(settings.webhook_timeout_sec ?? 15);
+    setDefaultDev(settings.gowa_default_device_id);
     setCountryCode(settings.default_country_code);
     setDelayMinMs(settings.delay_min_ms);
     setDelayMaxMs(settings.delay_max_ms);
@@ -57,6 +54,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     setCheckNumber(settings.check_number_before_send);
     setMaxRetries(settings.max_retries);
     setAutoPauseThreshold(settings.auto_pause_error_threshold);
+    setClearApiKey(false);
   }, [settings]);
 
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -69,12 +67,11 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     setSaving(true);
     try {
       await api.updateSettings({
-        gowa_base_url: gowaUrl.trim(),
-        gowa_username: gowaUser.trim(),
-        gowa_password: gowaPass || undefined,
-        gowa_default_device_id: gowaDefaultDev.trim(),
-        api_key: apiKeyInput.trim() || undefined,
-        webhook_secret: webhookSecret.trim() || undefined,
+        wa_device_name: waDeviceName.trim(),
+        webhook_timeout_sec: Number(webhookTimeoutSec),
+        gowa_default_device_id: defaultDev.trim(),
+        api_key: !clearApiKey ? apiKeyInput.trim() || undefined : undefined,
+        clear_api_key: clearApiKey || undefined,
         default_country_code: countryCode.trim(),
         delay_min_ms: Number(delayMinMs),
         delay_max_ms: Number(delayMaxMs),
@@ -92,13 +89,14 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         max_retries: Number(maxRetries),
         auto_pause_error_threshold: Number(autoPauseThreshold),
       });
-      if (apiKeyInput.trim()) {
+      if (clearApiKey) {
+        setStoredApiKey('');
+        setClearApiKey(false);
+      } else if (apiKeyInput.trim()) {
         setStoredApiKey(apiKeyInput.trim());
         setApiKeyInput('');
       }
-      setGowaPass('');
-      setWebhookSecret('');
-      notify('success', 'Pengaturan disimpan', 'Aturan anti-ban & koneksi GoWA langsung diterapkan.');
+      notify('success', 'Pengaturan disimpan', 'Semua konfigurasi tersimpan permanen di database.');
       onSaved();
     } catch (err) {
       notify('error', 'Gagal menyimpan pengaturan', err instanceof Error ? err.message : undefined);
@@ -107,126 +105,150 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     }
   };
 
-  const handleTestGowa = async () => {
-    setTesting(true);
-    try {
-      const res = await api.testGowa();
-      setProbe(res);
-      notify(res.reachable ? 'success' : 'error', 'Hasil cek GoWA', res.detail);
-      if (res.reachable) onSaved();
-    } catch (err) {
-      notify('error', 'Gagal test koneksi GoWA', err instanceof Error ? err.message : undefined);
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const generateRandomKey = () => {
     const bytes = new Uint8Array(24);
     crypto.getRandomValues(bytes);
-    const key = 'alb_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const key = 'alb_master_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     setApiKeyInput(key);
+    setClearApiKey(false);
   };
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:16969';
-
   return (
-    <div className="two-col-grid">
-      <form className="form-stack" onSubmit={handleSave} noValidate>
-        <section className="card form-stack">
-          <div className="card-header">
+    <div className="form-stack">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Pengaturan Gateway &amp; Anti-Ban</h1>
+          <p className="page-subtitle">
+            Seluruh konfigurasi dikelola penuh dari website dan tersimpan di SQLite — tanpa perlu menyentuh file <code>.env</code>.
+          </p>
+        </div>
+      </div>
+
+      <form className="two-col-grid" onSubmit={handleSave} noValidate>
+        <div className="form-stack">
+          <section className="card form-stack">
             <div>
-              <h2 className="card-title">Koneksi Kurir GoWA</h2>
-              <p className="card-subtitle">Sambungkan ke instance GoWA yang sedang berjalan.</p>
+              <h2 className="card-title">Gateway WhatsApp &amp; Identitas</h2>
+              <p className="card-subtitle">Identitas perangkat di WhatsApp HP dan pengirim bawaan.</p>
             </div>
-            <button type="button" className="btn btn-sm" disabled={testing} onClick={handleTestGowa}>
-              {testing ? 'Menguji...' : 'Test Koneksi'}
-            </button>
-          </div>
 
-          {probe ? (
-            <div className={`status-pill ${probe.reachable ? 'ok' : 'danger'}`}>
-              {probe.detail} {probe.version ? `· GoWA ${probe.version}` : ''}
-            </div>
-          ) : null}
-
-          <div className="field">
-            <label htmlFor="st-gowa-url">URL Server GoWA</label>
-            <input
-              id="st-gowa-url"
-              type="url"
-              required
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={gowaUrl}
-              onChange={(e) => setGowaUrl(e.target.value)}
-            />
-          </div>
-
-          <div className="form-grid">
             <div className="field">
-              <label htmlFor="st-gowa-user">Basic Auth Username (opsional)</label>
+              <label htmlFor="st-wa-name">Nama Perangkat Gateway di WhatsApp HP</label>
+              <span className="hint">
+                Ditampilkan pada daftar <em>Perangkat Tertaut</em> saat QR / Pairing Code berikutnya.
+              </span>
               <input
-                id="st-gowa-user"
+                id="st-wa-name"
                 type="text"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                value={gowaUser}
-                onChange={(e) => setGowaUser(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="st-gowa-pass">
-                Basic Auth Password {settings?.has_gowa_password ? '(tersimpan)' : ''}
-              </label>
-              <input
-                id="st-gowa-pass"
-                type="password"
-                placeholder={settings?.has_gowa_password ? 'Kosongkan jika tidak diubah' : ''}
-                value={gowaPass}
-                onChange={(e) => setGowaPass(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="st-dev-id">Default Device ID / Nomor Pengirim (opsional)</label>
-              <span className="hint">Isi ID GoWA atau nomor WA (mis. 628xx/08xx) sebagai akun default saat request tidak memilih device. Jika kosong, memakai perangkat aktif pertama.</span>
-              <input
-                id="st-dev-id"
-                type="text"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                value={gowaDefaultDev}
-                onChange={(e) => setGowaDefaultDev(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="st-cc">Kode Negara Default</label>
-              <span className="hint">Untuk konversi 08xx menjadi 628xx</span>
-              <input
-                id="st-cc"
-                type="text"
-                inputMode="numeric"
                 required
-                value={countryCode}
-                onChange={(e) => setCountryCode(e.target.value)}
+                maxLength={64}
+                value={waDeviceName}
+                onChange={(e) => setWaDeviceName(e.target.value)}
               />
             </div>
-          </div>
-        </section>
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="st-dev-id">Default Device ID / Nomor Pengirim (opsional)</label>
+                <span className="hint">
+                  ID perangkat atau nomor WA (628xx/08xx) default bila request API tidak memilih device.
+                </span>
+                <input
+                  id="st-dev-id"
+                  type="text"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={defaultDev}
+                  onChange={(e) => setDefaultDev(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="st-cc">Kode Negara Default</label>
+                <span className="hint">Untuk konversi 08xx menjadi 628xx</span>
+                <input
+                  id="st-cc"
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={countryCode}
+                  onChange={(e) => setCountryCode(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="st-wh-to">Timeout Pengiriman Webhook (detik)</label>
+              <span className="hint">Batas tunggu HTTP POST webhook pesan masuk (3–60 detik)</span>
+              <input
+                id="st-wh-to"
+                type="number"
+                min={3}
+                max={60}
+                required
+                value={webhookTimeoutSec}
+                onChange={(e) => setWebhookTimeoutSec(Number(e.target.value))}
+              />
+            </div>
+          </section>
+
+          <section className="card form-stack">
+            <div>
+              <h2 className="card-title">Keamanan Dashboard &amp; Master API Key</h2>
+              <p className="card-subtitle">
+                Lindungi dashboard dan seluruh endpoint admin. Untuk akses terisolasi per 1 nomor WA, atur <strong>Device API Key</strong> di menu Perangkat WA.
+              </p>
+            </div>
+
+            <div className="field">
+              <label htmlFor="st-api-key">
+                Master API Key{' '}
+                {clearApiKey
+                  ? '(akan dihapus saat disimpan)'
+                  : settings?.has_api_key
+                    ? '(aktif)'
+                    : '(belum diatur — mode lokal terbuka)'}
+              </label>
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <input
+                  id="st-api-key"
+                  type="text"
+                  className="mono"
+                  style={{ flex: 1, minInlineSize: '200px' }}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder={settings?.has_api_key ? 'Isi hanya jika ingin mengganti Master API Key' : 'Opsional'}
+                  value={apiKeyInput}
+                  onChange={(e) => {
+                    setApiKeyInput(e.target.value);
+                    if (e.target.value) setClearApiKey(false);
+                  }}
+                />
+                <button type="button" className="btn" onClick={generateRandomKey}>
+                  Generate
+                </button>
+                {settings?.has_api_key ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => {
+                      setApiKeyInput('');
+                      setClearApiKey(true);
+                    }}
+                  >
+                    Nonaktifkan Key
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </section>
+        </div>
 
         <section className="card form-stack">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Smart Anti-Ban Engine</h2>
-              <p className="card-subtitle">Atur ritme pengiriman agar menyerupai perilaku manusia.</p>
-            </div>
+          <div>
+            <h2 className="card-title">Smart Anti-Ban Engine</h2>
+            <p className="card-subtitle">Atur ritme pengiriman agar menyerupai perilaku manusia.</p>
           </div>
 
           <div className="form-grid">
@@ -402,54 +424,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               onChange={(e) => setCheckNumber(e.target.checked)}
             />
             <label htmlFor="st-check">
-              Validasi nomor terdaftar di WhatsApp (/user/check) sebelum mengirim
+              Validasi nomor terdaftar di WhatsApp sebelum mengirim
             </label>
-          </div>
-        </section>
-
-        <section className="card form-stack">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Keamanan API &amp; Webhook</h2>
-              <p className="card-subtitle">
-                Lindungi endpoint REST API dengan API Key dan terima event timelock dari GoWA.
-              </p>
-            </div>
-          </div>
-
-          <div className="field">
-            <label htmlFor="st-api-key">
-              API Key {settings?.has_api_key ? '(aktif)' : '(belum diatur — mode lokal terbuka)'}
-            </label>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                id="st-api-key"
-                type="text"
-                className="mono"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder={settings?.has_api_key ? 'Isi hanya jika ingin mengganti API Key' : 'Opsional'}
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-              />
-              <button type="button" className="btn" onClick={generateRandomKey}>
-                Generate
-              </button>
-            </div>
-          </div>
-
-          <div className="field">
-            <label htmlFor="st-wh-secret">
-              Webhook Secret HMAC GoWA {settings?.has_webhook_secret ? '(tersimpan)' : '(opsional)'}
-            </label>
-            <input
-              id="st-wh-secret"
-              type="password"
-              placeholder={settings?.has_webhook_secret ? 'Kosongkan jika tidak diubah' : ''}
-              value={webhookSecret}
-              onChange={(e) => setWebhookSecret(e.target.value)}
-            />
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -457,57 +433,6 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
           </button>
         </section>
       </form>
-
-      <aside className="card form-stack">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Dokumentasi Integrasi API</h2>
-            <p className="card-subtitle">
-              Aplikasi Anda cukup menembak API al-blaster; seluruh antrian dan anti-ban ditangani otomatis.
-            </p>
-          </div>
-        </div>
-
-        <div>
-          <strong>1. Kirim Pesan Tunggal (OTP / Notifikasi Prioritas)</strong>
-          <pre className="code-block">{`curl -X POST ${origin}/api/messages \\
-  -H "Content-Type: application/json" \\
-  ${settings?.has_api_key ? '-H "X-API-Key: <API_KEY>" \\\n  ' : ''}-d '{
-    "phone": "081234567890",
-    "message": "{Halo|Hai} {{name}}, kode OTP Anda: {{otp}}",
-    "variables": { "name": "Andi", "otp": "482910" },
-    "device_id": "081122334455",
-    "auto_failover": false,
-    "priority": 10,
-    "idempotency_key": "otp-andi-482910"
-  }'`}</pre>
-        </div>
-
-        <div>
-          <strong>2. Kirim Bulk / Campaign Terjadwal</strong>
-          <pre className="code-block">{`curl -X POST ${origin}/api/messages/bulk \\
-  -H "Content-Type: application/json" \\
-  ${settings?.has_api_key ? '-H "X-API-Key: <API_KEY>" \\\n  ' : ''}-d '{
-    "campaign_name": "Tagihan November",
-    "template_text": "{Halo|Selamat pagi} {{name}}, tagihan {{inv}} jatuh tempo.",
-    "device_id": "081122334455",
-    "auto_failover": true,
-    "priority": 0,
-    "recipients": [
-      { "phone": "081234567890", "variables": { "name": "Budi", "inv": "#101" } },
-      { "phone": "081298765432", "variables": { "name": "Siti", "inv": "#102" } }
-    ]
-  }'`}</pre>
-        </div>
-
-        <div>
-          <strong>3. Webhook GoWA (Auto-Pause Timelock)</strong>
-          <p className="hint" style={{ margin: '0.25rem 0 0.5rem' }}>
-            Arahkan webhook GoWA ke endpoint berikut agar perangkat otomatis berhenti 30 menit saat menerima sinyal <code>device.reachout_timelock</code>:
-          </p>
-          <pre className="code-block">{`${origin}/api/webhooks/gowa`}</pre>
-        </div>
-      </aside>
     </div>
   );
 }

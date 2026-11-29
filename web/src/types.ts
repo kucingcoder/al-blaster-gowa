@@ -1,10 +1,18 @@
+export interface AuthStatusResponse {
+  setup_completed: boolean;
+  auth_required: boolean;
+  authorized: boolean;
+  access_scope: 'master' | 'device' | 'open' | 'none';
+  scoped_device_id: string | null;
+  wa_device_name: string;
+}
+
 export interface SettingsPublic {
-  gowa_base_url: string;
-  gowa_username: string;
-  has_gowa_password: boolean;
   gowa_default_device_id: string;
   has_api_key: boolean;
-  has_webhook_secret: boolean;
+  setup_completed: boolean;
+  wa_device_name: string;
+  webhook_timeout_sec: number;
   default_country_code: string;
   queue_paused: boolean;
   delay_min_ms: number;
@@ -26,15 +34,11 @@ export interface SettingsPublic {
 }
 
 export interface UpdateSettingsPayload {
-  gowa_base_url?: string;
-  gowa_username?: string;
-  gowa_password?: string;
-  clear_gowa_password?: boolean;
   gowa_default_device_id?: string;
   api_key?: string;
   clear_api_key?: boolean;
-  webhook_secret?: string;
-  clear_webhook_secret?: boolean;
+  wa_device_name?: string;
+  webhook_timeout_sec?: number;
   default_country_code?: string;
   queue_paused?: boolean;
   delay_min_ms?: number;
@@ -52,6 +56,27 @@ export interface UpdateSettingsPayload {
   check_number_before_send?: boolean;
   max_retries?: number;
   auto_pause_error_threshold?: number;
+}
+
+export interface CompleteSetupPayload {
+  wa_device_name?: string;
+  default_country_code?: string;
+  timezone?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  gowa_default_device_id?: string;
+  webhook_timeout_sec?: number;
+  delay_min_ms?: number;
+  delay_max_ms?: number;
+  batch_size?: number;
+  batch_cooldown_min_sec?: number;
+  batch_cooldown_max_sec?: number;
+  daily_limit_per_device?: number;
+  active_hours_enabled?: boolean;
+  active_hour_start?: string;
+  active_hour_end?: string;
+  simulate_typing?: boolean;
+  check_number_before_send?: boolean;
 }
 
 export interface Device {
@@ -72,23 +97,104 @@ export interface Device {
   cooldown_reason: string;
   timelock_until: string | null;
   last_error: string | null;
+  webhook_enabled: boolean;
+  webhook_url: string;
+  webhook_include_from_me: boolean;
+  webhook_include_groups: boolean;
+  webhook_last_status: string | null;
+  webhook_last_at: string | null;
+  has_device_api_key: boolean;
+  device_api_key_hint: string | null;
+  has_webhook_api_key: boolean;
+  webhook_api_key_hint: string | null;
+  has_webhook_secret: boolean;
+  webhook_secret_hint: string | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface GowaHealthResult {
-  reachable: boolean;
-  status_code: number;
-  version: string | null;
-  devices: Array<{
-    id: string;
-    label: string;
-    phone_number: string;
-    jid: string;
-    state: string;
-    omit_device_header: boolean;
-  }>;
-  detail: string;
+export interface CreateDevicePayload {
+  id?: string;
+  label?: string;
+  phone_number?: string;
+  auto_connect?: boolean;
+  device_api_key?: string;
+  webhook_enabled?: boolean;
+  webhook_url?: string;
+  webhook_api_key?: string;
+  webhook_secret?: string;
+}
+
+export interface UpdateDevicePayload {
+  label?: string;
+  enabled?: boolean;
+  daily_limit_override?: number | null;
+  clear_cooldown?: boolean;
+  clear_timelock?: boolean;
+  reset_errors?: boolean;
+  device_api_key?: string;
+  clear_device_api_key?: boolean;
+  webhook_enabled?: boolean;
+  webhook_url?: string;
+  webhook_api_key?: string;
+  clear_webhook_api_key?: boolean;
+  webhook_secret?: string;
+  clear_webhook_secret?: boolean;
+  webhook_include_from_me?: boolean;
+  webhook_include_groups?: boolean;
+}
+
+export interface PairCodePayload {
+  phone_number: string;
+  custom_code?: string;
+}
+
+export interface PairingSnapshot {
+  device_id: string;
+  status:
+    | 'idle'
+    | 'connecting'
+    | 'qr_ready'
+    | 'pair_code_ready'
+    | 'connected'
+    | 'expired'
+    | 'logged_out'
+    | 'error'
+    | string;
+  qr_code: string | null;
+  qr_svg: string | null;
+  pair_code: string | null;
+  expires_at: string | null;
+  error: string | null;
+  updated_at: string;
+}
+
+export interface InboundMessage {
+  id: number;
+  device_id: string;
+  wa_message_id: string;
+  chat_jid: string;
+  sender_jid: string;
+  sender_phone: string;
+  push_name: string;
+  is_group: boolean;
+  is_from_me: boolean;
+  message_type: string;
+  text_body: string;
+  payload_json: string;
+  webhook_status: string;
+  webhook_attempts: number;
+  webhook_http_status: number | null;
+  webhook_error: string | null;
+  received_at: string;
+  delivered_at: string | null;
+}
+
+export interface PaginatedInboundMessages {
+  items: InboundMessage[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface Campaign {
@@ -164,12 +270,22 @@ export interface QueueCounts {
   sent_today: number;
 }
 
+export interface DailyStatPoint {
+  date: string;
+  label: string;
+  sent: number;
+  failed: number;
+}
+
 export interface DashboardStats {
   counts: QueueCounts;
   worker: WorkerSnapshot;
   devices_total: number;
   devices_ready: number;
   active_campaigns: number;
+  inbound_today: number;
+  webhook_failed_today: number;
+  daily_chart: DailyStatPoint[];
   server_time: string;
 }
 
@@ -199,6 +315,8 @@ export type LiveEvent =
   | { type: 'message_updated'; message_id: number; status: string }
   | { type: 'queue_changed' }
   | { type: 'devices_changed' }
+  | { type: 'pairing_updated'; pairing: PairingSnapshot }
+  | { type: 'inbound_received'; inbound: InboundMessage }
   | { type: 'activity_logged'; log: ActivityLog };
 
 export interface ToastItem {

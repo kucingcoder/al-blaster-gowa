@@ -13,7 +13,7 @@ export function LogsPanel({ logs, onRefresh }: LogsPanelProps) {
         <div>
           <h2 className="card-title">Log Aktivitas &amp; Anti-Ban</h2>
           <p className="card-subtitle">
-            Rekaman batch cooldown, webhook timelock GoWA, retry backoff, dan sinkronisasi perangkat.
+            Rekaman batch cooldown, timelock WhatsApp, retry backoff, dan aktivitas perangkat.
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={onRefresh}>

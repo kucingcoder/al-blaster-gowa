@@ -197,6 +197,12 @@ export function statusLabel(status: string): string {
       return 'Terputus';
     case 'connecting':
       return 'Menyambung';
+    case 'pairing':
+      return 'Menunggu Scan QR';
+    case 'qr_ready':
+      return 'Siap Scan QR';
+    case 'pair_code_ready':
+      return 'Kode Pairing Siap';
     default:
       return status;
   }

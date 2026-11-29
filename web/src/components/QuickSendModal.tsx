@@ -211,7 +211,7 @@ export function QuickSendModal({
                 URL Media ({messageType === 'image' ? 'Gambar' : 'File'}) <span aria-hidden="true">*</span>
               </label>
               <span id="qs-media-hint" className="hint">
-                URL publik yang dapat diunduh GoWA (http:// atau https://)
+                URL publik media yang dapat diunduh server al-blaster (http:// atau https://)
               </span>
               <input
                 id="qs-media-url"

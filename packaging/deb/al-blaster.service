@@ -1,5 +1,5 @@
 [Unit]
-Description=al-blaster WhatsApp Queue, Anti-Ban Scheduler & Blaster
+Description=al-blaster Pure-Rust WhatsApp Gateway, Queue & Anti-Ban Blaster
 After=network-online.target
 Wants=network-online.target
 

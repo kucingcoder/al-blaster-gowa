@@ -2,17 +2,19 @@ mod anti_ban;
 mod config;
 mod db;
 mod error;
-mod gowa;
 mod models;
 mod routes;
+mod wa_gateway;
+mod webhook;
 mod worker;
 
 use config::AppConfig;
-use gowa::GowaClient;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
+use wa_gateway::NativeWaGateway;
 use worker::AppState;
 
 #[tokio::main]
@@ -28,19 +30,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = AppConfig::from_env();
     let pool = db::init_pool(&config).await?;
-    let gowa = GowaClient::new();
-    let state = AppState::new(pool, gowa);
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let (events_tx, _) = tokio::sync::broadcast::channel(256);
+    let native_gw = Arc::new(NativeWaGateway::new(
+        pool.clone(),
+        config.sessions_dir.clone(),
+        config.wa_device_name.clone(),
+        Arc::clone(&wake),
+        events_tx.clone(),
+    ));
+    let state = AppState::with_parts(pool, native_gw.clone(), wake, events_tx);
 
+    let bootstrap_gw = Arc::clone(&native_gw);
+    tokio::spawn(async move {
+        bootstrap_gw.bootstrap_existing_sessions().await;
+    });
     tokio::spawn(worker::run_dispatcher(state.clone()));
 
-    let app = routes::build_router(state);
+    let app = routes::build_router(state.clone());
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = TcpListener::bind(addr).await?;
-    info!("al-blaster listening on http://{addr}");
+    info!("al-blaster pure-Rust WhatsApp gateway listening on http://{addr}");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+
+    state.wa.shutdown_all().await;
 
     Ok(())
 }

@@ -92,7 +92,7 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
               </div>
             </div>
             <div>
-              <strong>GoWA Message ID</strong>
+              <strong>WhatsApp Message ID</strong>
               <div className="mono">{message.gowa_message_id || '—'}</div>
             </div>
             <div>

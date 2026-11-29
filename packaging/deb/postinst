@@ -30,6 +30,9 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
         chmod 0755 "$APP_DIR"
     fi
 
+    install -d -m 0750 -o "$APP_USER" -g "$APP_GROUP" "$APP_DIR/sessions"
+    chown -R "$APP_USER:$APP_GROUP" "$APP_DIR/sessions"
+
     if [ -f "$APP_DIR/al-blaster" ]; then
         chown root:root "$APP_DIR/al-blaster"
         chmod 0755 "$APP_DIR/al-blaster"

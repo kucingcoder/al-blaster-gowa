@@ -6,7 +6,7 @@ use crate::worker::AppState;
 use axum::{
     Router,
     extract::{Query, Request, State},
-    http::{StatusCode, Uri, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
@@ -24,16 +24,70 @@ struct ApiKeyQuery {
     api_key: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthRole {
+    Master,
+    DeviceScoped(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthContext {
+    pub role: AuthRole,
+}
+
+pub fn require_master(auth: &AuthContext) -> Result<(), AppError> {
+    match &auth.role {
+        AuthRole::Master => Ok(()),
+        AuthRole::DeviceScoped(_) => Err(AppError::Forbidden(
+            "Endpoint ini memerlukan Master API Key (bukan Device API Key)".to_string(),
+        )),
+    }
+}
+
+pub fn extract_candidate_api_key(headers: &HeaderMap, query_key: Option<&str>) -> Option<String> {
+    if let Some(val) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        if let Some(bearer) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
+            let trimmed = bearer.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    query_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Build the full Axum application router with API endpoints, auth middleware, CORS, and embedded SPA.
 pub fn build_router(state: AppState) -> Router {
     let protected_api = Router::new()
         .route("/events", get(api::events_stream))
         .route("/stats", get(api::get_stats))
         .route("/settings", get(api::get_settings).put(api::update_settings))
-        .route("/settings/test-gowa", post(api::test_gowa_connection))
-        .route("/devices", get(api::list_devices))
+        .route("/devices", get(api::list_devices).post(api::create_device))
         .route("/devices/sync", post(api::sync_devices))
-        .route("/devices/{id}", patch(api::update_device))
+        .route(
+            "/devices/{id}",
+            patch(api::update_device).delete(api::delete_device),
+        )
+        .route("/devices/{id}/connect", post(api::connect_device))
+        .route("/devices/{id}/disconnect", post(api::disconnect_device))
+        .route("/devices/{id}/logout", post(api::logout_device))
+        .route("/devices/{id}/pair-code", post(api::pair_code_device))
+        .route("/devices/{id}/pairing", get(api::get_device_pairing))
+        .route("/devices/{id}/test-webhook", post(api::test_device_webhook))
+        .route("/inbound", get(api::list_inbound))
+        .route("/inbound/{id}/retry-webhook", post(api::retry_inbound_webhook))
         .route("/messages", get(api::list_messages).post(api::enqueue_message))
         .route("/messages/bulk", post(api::bulk_enqueue))
         .route("/messages/{id}", delete(api::delete_message))
@@ -54,7 +108,8 @@ pub fn build_router(state: AppState) -> Router {
     let public_api = Router::new()
         .route("/health", get(api::health))
         .route("/auth/status", get(api::auth_status))
-        .route("/webhooks/gowa", post(api::gowa_webhook));
+        .route("/setup", get(api::get_setup))
+        .route("/setup/complete", post(api::complete_setup));
 
     let api_router = Router::new().merge(public_api).merge(protected_api);
 
@@ -73,26 +128,41 @@ pub fn build_router(state: AppState) -> Router {
 async fn require_api_key(
     State(state): State<AppState>,
     Query(q): Query<ApiKeyQuery>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
     let settings = db::get_settings(&state.pool).await?;
-    if settings.api_key.is_empty() {
-        return Ok(next.run(req).await);
+    let candidate = extract_candidate_api_key(req.headers(), q.api_key.as_deref());
+
+    if let Some(ref key) = candidate {
+        if !settings.api_key.is_empty() && api::constant_time_eq(key, &settings.api_key) {
+            req.extensions_mut().insert(AuthContext {
+                role: AuthRole::Master,
+            });
+            return Ok(next.run(req).await);
+        }
+
+        let devices = db::list_devices(&state.pool).await?;
+        for dev in devices {
+            if !dev.device_api_key.is_empty() && api::constant_time_eq(key, &dev.device_api_key) {
+                req.extensions_mut().insert(AuthContext {
+                    role: AuthRole::DeviceScoped(dev.id),
+                });
+                return Ok(next.run(req).await);
+            }
+        }
     }
 
-    let header_ok = api::header_matches_api_key(req.headers(), &settings.api_key);
-    let query_ok = q
-        .api_key
-        .as_deref()
-        .is_some_and(|k| api::constant_time_eq(k.trim(), &settings.api_key));
-
-    if header_ok || query_ok {
+    if settings.api_key.is_empty() && candidate.is_none() {
+        req.extensions_mut().insert(AuthContext {
+            role: AuthRole::Master,
+        });
         return Ok(next.run(req).await);
     }
 
     Err(AppError::Unauthorized(
-        "API Key diperlukan pada header X-API-Key atau Authorization: Bearer".to_string(),
+        "API Key tidak valid atau diperlukan pada header X-API-Key / Authorization: Bearer"
+            .to_string(),
     ))
 }
 
@@ -153,26 +223,130 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use crate::gowa::GowaClient;
+    use crate::models::PairingSnapshot;
+    use crate::wa_gateway::{DeviceRuntimeSnapshot, WaGateway, WaSendError, WaSendSuccess};
+    use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::Method;
     use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
     use tower::ServiceExt;
+
+    #[derive(Clone, Default)]
+    struct TestWaGateway {
+        pairing: Arc<Mutex<HashMap<String, PairingSnapshot>>>,
+    }
+
+    #[async_trait]
+    impl WaGateway for TestWaGateway {
+        async fn check_number(&self, _device_id: &str, _phone: &str) -> Result<bool, WaSendError> {
+            Ok(true)
+        }
+
+        async fn send_typing(&self, _device_id: &str, _recipient: &str, _composing: bool) {}
+
+        async fn send_message(
+            &self,
+            _device_id: &str,
+            _recipient: &str,
+            _message_type: &str,
+            _text: &str,
+            _media_url: &str,
+        ) -> Result<WaSendSuccess, WaSendError> {
+            Ok(WaSendSuccess {
+                message_id: Some("WA-TEST-1".to_string()),
+            })
+        }
+
+        async fn list_runtime_states(&self) -> HashMap<String, DeviceRuntimeSnapshot> {
+            HashMap::new()
+        }
+
+        async fn start_session(
+            &self,
+            device_id: &str,
+            phone_for_pair_code: Option<String>,
+        ) -> Result<(), String> {
+            let now = chrono::Utc::now().to_rfc3339();
+            self.pairing.lock().await.insert(
+                device_id.to_string(),
+                PairingSnapshot {
+                    device_id: device_id.to_string(),
+                    status: if phone_for_pair_code.is_some() {
+                        "pair_code_ready".to_string()
+                    } else {
+                        "qr_ready".to_string()
+                    },
+                    qr_code: Some("mock-qr".to_string()),
+                    qr_svg: Some("<svg></svg>".to_string()),
+                    pair_code: phone_for_pair_code.map(|_| "1234-5678".to_string()),
+                    expires_at: None,
+                    error: None,
+                    updated_at: now,
+                },
+            );
+            Ok(())
+        }
+
+        async fn request_pair_code(
+            &self,
+            device_id: &str,
+            _phone: &str,
+            _custom_code: Option<String>,
+        ) -> Result<String, String> {
+            let code = "9876-5432".to_string();
+            let now = chrono::Utc::now().to_rfc3339();
+            self.pairing.lock().await.insert(
+                device_id.to_string(),
+                PairingSnapshot {
+                    device_id: device_id.to_string(),
+                    status: "pair_code_ready".to_string(),
+                    qr_code: None,
+                    qr_svg: None,
+                    pair_code: Some(code.clone()),
+                    expires_at: None,
+                    error: None,
+                    updated_at: now,
+                },
+            );
+            Ok(code)
+        }
+
+        async fn disconnect_session(&self, _device_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn logout_session(&self, _device_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn delete_session(&self, device_id: &str) -> Result<(), String> {
+            self.pairing.lock().await.remove(device_id);
+            Ok(())
+        }
+
+        async fn get_pairing_state(&self, device_id: &str) -> Option<PairingSnapshot> {
+            self.pairing.lock().await.get(device_id).cloned()
+        }
+
+        async fn shutdown_all(&self) {}
+    }
 
     async fn test_app() -> (Router, AppState) {
         let cfg = AppConfig {
             host: "127.0.0.1".to_string(),
             port: 0,
             database_url: "sqlite::memory:".to_string(),
+            sessions_dir: PathBuf::from("/tmp/al-blaster-test-sessions"),
+            wa_device_name: "al-blaster".to_string(),
             initial_api_key: String::new(),
-            initial_gowa_base_url: "http://localhost:3000".to_string(),
-            initial_gowa_username: String::new(),
-            initial_gowa_password: String::new(),
-            initial_gowa_default_device_id: String::new(),
-            initial_webhook_secret: String::new(),
+            initial_default_device_id: String::new(),
         };
         let pool = db::init_pool(&cfg).await.expect("in-memory db init");
-        let state = AppState::new(pool, GowaClient::new());
+        let state = AppState::new(pool, Arc::new(TestWaGateway::default()));
         let router = build_router(state.clone());
         (router, state)
     }
@@ -279,8 +453,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_key_protection_and_webhook_timelock_work() {
-        let (app, state) = test_app().await;
+    async fn api_key_protection_and_native_device_endpoints_work() {
+        let (app, _state) = test_app().await;
 
         // Enable API key via settings
         let (st, _) = json_req(
@@ -308,33 +482,173 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
 
-        // Seed a device and trigger GoWA timelock webhook
-        let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
-            "INSERT INTO devices (id, label, gowa_state, created_at, updated_at) VALUES ('dev-1', 'WA Utama', 'logged_in', ?, ?)",
-        )
-        .bind(&now)
-        .bind(&now)
-        .execute(&state.pool)
-        .await
-        .unwrap();
+        // Health reports pure-rust mode
+        let (st, health) = json_req(&app, Method::GET, "/api/health", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(health["mode"], "pure-rust");
 
-        let (st, wh) = json_req(
+        // Create native WhatsApp device, inspect pairing, request pair code, and delete
+        let (st, dev) = json_req(
             &app,
             Method::POST,
-            "/api/webhooks/gowa",
-            Some(json!({ "event": "device.reachout_timelock", "device_id": "dev-1" })),
+            "/api/devices",
+            Some(json!({ "id": "dev-1", "label": "WA Utama" })),
+            Some("secret-token-99"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(dev["id"], "dev-1");
+        assert_eq!(dev["gowa_state"], "connecting");
+
+        let (st, pairing) = json_req(
+            &app,
+            Method::GET,
+            "/api/devices/dev-1/pairing",
+            None,
+            Some("secret-token-99"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(pairing["status"], "qr_ready");
+
+        let (st, pair_res) = json_req(
+            &app,
+            Method::POST,
+            "/api/devices/dev-1/pair-code",
+            Some(json!({ "phone_number": "081234567890" })),
+            Some("secret-token-99"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(pair_res["pairing_code"], "9876-5432");
+
+        let (st, del_res) = json_req(
+            &app,
+            Method::DELETE,
+            "/api/devices/dev-1",
+            None,
+            Some("secret-token-99"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(del_res["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn first_setup_and_device_scoped_api_key_work() {
+        let (app, _state) = test_app().await;
+
+        // Before setup completes, /api/auth/status & /api/setup show setup_completed = false
+        let (st, auth0) = json_req(&app, Method::GET, "/api/auth/status", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(auth0["setup_completed"], false);
+
+        let (st, setup_res) = json_req(
+            &app,
+            Method::POST,
+            "/api/setup/complete",
+            Some(json!({
+                "wa_device_name": "Gateway Kantor",
+                "default_country_code": "62",
+                "timezone": "Asia/Jakarta",
+                "api_key": "master-key-001",
+                "delay_min_ms": 2000,
+                "delay_max_ms": 5000
+            })),
             None,
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(wh["received"], true);
+        assert_eq!(setup_res["setup_completed"], true);
+        assert_eq!(setup_res["wa_device_name"], "Gateway Kantor");
 
-        let dev: crate::models::Device =
-            sqlx::query_as("SELECT * FROM devices WHERE id = 'dev-1'")
-                .fetch_one(&state.pool)
-                .await
-                .unwrap();
-        assert!(dev.timelock_until.is_some());
+        // Setup cannot be re-run publicly after completion
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/setup/complete",
+            Some(json!({ "api_key": "hijack" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Create two devices, giving dev-1 a dedicated Device API Key & webhook settings
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/devices",
+            Some(json!({
+                "id": "dev-1",
+                "label": "WA CS",
+                "auto_connect": false,
+                "device_api_key": "dev-only-token-1",
+                "webhook_enabled": true,
+                "webhook_url": "https://example.invalid/hook",
+                "webhook_api_key": "out-api-key-1",
+                "webhook_secret": "hmac-secret-1"
+            })),
+            Some("master-key-001"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/devices",
+            Some(json!({
+                "id": "dev-2",
+                "label": "WA Marketing",
+                "auto_connect": false
+            })),
+            Some("master-key-001"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        // Device-scoped key identifies as "device" and cannot read /api/settings
+        let (st, auth_dev) =
+            json_req(&app, Method::GET, "/api/auth/status", None, Some("dev-only-token-1")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(auth_dev["authorized"], true);
+        assert_eq!(auth_dev["access_scope"], "device");
+        assert_eq!(auth_dev["scoped_device_id"], "dev-1");
+
+        let (st, _) =
+            json_req(&app, Method::GET, "/api/settings", None, Some("dev-only-token-1")).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Device-scoped key cannot send using dev-2
+        let (st, _) = json_req(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(json!({
+                "phone": "081234567890",
+                "message": "Tes silang",
+                "device_id": "dev-2"
+            })),
+            Some("dev-only-token-1"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Device-scoped key automatically pins messages to dev-1 and disables auto_failover
+        let (st, enq) = json_req(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(json!({
+                "phone": "081234567890",
+                "message": "Halo dari token device",
+                "auto_failover": true
+            })),
+            Some("dev-only-token-1"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(enq["requested_device_id"], "dev-1");
+        assert_eq!(enq["auto_failover"], false);
     }
 }

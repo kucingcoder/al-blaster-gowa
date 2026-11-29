@@ -83,6 +83,10 @@ export function QueuePanel({
   const [busyId, setBusyId] = useState<number | null>(null);
 
   useEffect(() => {
+    setSearchDraft(searchQuery);
+  }, [searchQuery]);
+
+  useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -192,7 +196,7 @@ export function QueuePanel({
           <p className="stat-meta">{stats?.counts.cancelled ?? 0} dibatalkan</p>
         </div>
         <div className="stat-card">
-          <p className="stat-label">Perangkat GoWA Siap</p>
+          <p className="stat-label">Perangkat WA Siap</p>
           <p className="stat-value">
             {stats?.devices_ready ?? 0} / {stats?.devices_total ?? 0}
           </p>

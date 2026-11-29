@@ -1,35 +1,36 @@
 # al-blaster
 
-Sistem manajemen antrian, penjadwalan cerdas, dan *anti-ban engine* WhatsApp berbasis **Rust (Axum + SQLite)** dengan **Web UI (React + Vite)** yang menggunakan **GoWA (`go-whatsapp-web-multidevice`)** sebagai kurir pengiriman pesan.
+WhatsApp Gateway + Sistem manajemen antrian, penjadwalan cerdas, dan *anti-ban engine* yang **100% mandiri (Pure Rust)** berbasis **Axum + SQLite + `whatsapp-rust`** dengan **Web UI (React + Vite)** ter-embed dalam satu binary — tanpa dependensi Node.js runtime maupun aplikasi pihak ketiga (seperti GoWA).
 
 ## Fitur Utama
 
+- **Built-in Pure-Rust WhatsApp Gateway:** Koneksi langsung multi-device ke server WhatsApp menggunakan Noise/Signal protocol (`whatsapp-rust`), mendukung **Scan QR Code (SVG)** dan **Pairing Code 8 karakter** langsung dari Web UI maupun REST API, dengan penyimpanan session SQLite terisolasi per perangkat (`sessions/`).
+- **100% Web-Managed + First-Time Setup Wizard:** Tidak perlu mengedit `.env` saat pertama kali menjalankan atau meng-install `.deb`. Saat Web UI pertama kali dibuka, *Setup Wizard* memandu pengaturan nama gateway WhatsApp, zona waktu, Master API Key, profil anti-ban, dan akun WA pertama.
+- **Webhook Pesan Masuk & Device API Key per Akun:**
+  - Setiap nomor WhatsApp dapat memiliki **Webhook URL**, **Webhook API Key / Bearer Token**, dan **HMAC-SHA256 Secret** (`X-Webhook-Signature-256`) masing-masing untuk meneruskan pesan masuk ke Web API eksternal secara aman (lengkap dengan log & retry di menu **Pesan Masuk**).
+  - Setiap nomor juga dapat diberi **Device API Key** terisolasi sehingga aplikasi klien hanya bisa mengirim & membaca data lewat akun WhatsApp tersebut.
 - **Antrian Persisten SQLite (WAL Mode):** Pesan tetap aman saat aplikasi restart; pesan berstatus `processing` otomatis dipulihkan saat startup.
 - **Smart Anti-Ban Engine:**
   - **Jeda Acak Manusiawi (*Triangular Random Jitter*):** Menjaga jeda antar pesan di rentang minimal–maksimal (plus variasi panjang pesan) agar tidak terlihat seperti bot.
   - **Batch Cooldown Otomatis:** Setelah mengirim *N* pesan pada satu perangkat, perangkat beristirahat otomatis sesuai rentang *cooldown*.
   - **Jam Kirim Aktif (*Active Hours*):** Membatasi blast pada jam kerja (mengikuti timezone IANA seperti `Asia/Jakarta`), dengan opsi bypass khusus untuk pesan **Urgent / OTP** (`priority >= 10`).
   - **Spintax & Variabel Personal:** Mendukung nested spintax `{Halo|Hai|Selamat {pagi|siang}}` dan substitusi `{{name}}` agar isi blast bervariasi.
-  - **Pengirim Terkunci & Opt-in Failover + Kuota Harian:** Secara default mengirim lewat nomor/akun pilihan (atau `Default Device ID` / perangkat aktif pertama) tanpa pindah nomor; mendukung pencocokan `device_id` via ID GoWA maupun nomor WA, serta opsi `auto_failover: true` per request untuk berpindah otomatis hanya saat perangkat utama bermasalah (terputus, timelock, error beruntun, atau kuota harian habis).
-  - **Simulasi Mengetik & Cek Nomor:** Opsional mengirim indikator typing (`/send/chat-presence`) serta memeriksa registrasi WhatsApp (`/user/check`) sebelum mengirim.
-  - **Webhook Listener & Auto-Protection:** Endpoint `/api/webhooks/gowa` otomatis membekukan perangkat selama 30 menit jika GoWA mengirim event `device.reachout_timelock` atau menandai perangkat terputus.
+  - **Pengirim Terkunci & Opt-in Failover + Kuota Harian:** Secara default mengirim lewat nomor/akun pilihan (atau `Default Device ID` / perangkat aktif pertama) tanpa pindah nomor; mendukung pencocokan `device_id` via ID perangkat maupun nomor WA, serta opsi `auto_failover: true` per request untuk berpindah otomatis hanya saat perangkat utama bermasalah (terputus, timelock, error beruntun, atau kuota harian habis).
+  - **Simulasi Mengetik & Cek Nomor:** Opsional mengirim indikator mengetik (`composing`/`paused`) serta memeriksa registrasi WhatsApp sebelum mengirim.
+  - **Deteksi Timelock & Rate Limit Otomatis:** Saat server WhatsApp merespons nack `463` / `429` (`reachout_timelock`), perangkat otomatis diberi masa jeda pengamanan.
 - **Single Binary:** Hasil build Vite (`web/dist`) di-embed langsung ke dalam binary Rust menggunakan `rust-embed`.
 
 ## Menjalankan Aplikasi
 
-1. Salin konfigurasi contoh (opsional, pengaturan juga dapat diubah langsung dari Web UI):
-   ```bash
-   cp .env.example .env
-   ```
-2. Build Web UI terlebih dahulu:
+1. Build Web UI terlebih dahulu:
    ```bash
    cd web && npm install && npm run build && cd ..
    ```
-3. Jalankan server Rust:
+2. Jalankan server Rust (tanpa perlu menyalin atau mengedit `.env`):
    ```bash
    cargo run --release
    ```
-4. Buka dashboard di `http://localhost:16969`, masuk ke tab **Pengaturan & API**, isi URL GoWA Anda (mis. `http://localhost:3000`), klik **Test Koneksi**, lalu sinkronkan perangkat di tab **Perangkat GoWA**.
+3. Buka dashboard di `http://localhost:16969`, ikuti **First-Time Setup Wizard**, lalu tautkan nomor WhatsApp menggunakan **QR Code** atau **Pairing Code 8 karakter** di tab **Perangkat WA**. Dokumentasi lengkap REST API & contoh verifikasi Webhook tersedia langsung di menu **Dokumentasi API** pada Web UI.
 
 ## Cross-Build Linux x86_64 (amd64) & ARM64 (aarch64)
 
@@ -51,6 +52,7 @@ Paket `.deb` (`dist/al-blaster_<versi>_amd64.deb` dan `dist/al-blaster_<versi>_a
 - Binary: `/etc/al-blaster/al-blaster` (symlink `/usr/bin/al-blaster`)
 - Konfigurasi: `/etc/al-blaster/.env` (tercatat sebagai `conffile`, terjaga saat upgrade) & `/etc/al-blaster/.env.example`
 - Database SQLite: `/etc/al-blaster/al-blaster.db`
+- Session WhatsApp: `/etc/al-blaster/sessions/`
 - Unit systemd: `/usr/lib/systemd/system/al-blaster.service`
 
 #### 1. Instalasi Baru
@@ -59,16 +61,12 @@ Paket `.deb` (`dist/al-blaster_<versi>_amd64.deb` dan `dist/al-blaster_<versi>_a
 # Pilih sesuai arsitektur server (amd64 untuk x86_64, arm64 untuk ARM64)
 sudo apt install ./dist/al-blaster_0.1.0_amd64.deb
 
-# (Opsional) Ubah konfigurasi seperti PORT (default 16969) atau AL_API_KEY
-sudo nano /etc/al-blaster/.env
-sudo systemctl restart al-blaster
-
 # Cek status daemon dan log
 sudo systemctl status al-blaster
 sudo journalctl -u al-blaster -f
 ```
 
-Setelah aktif, buka dashboard di `http://<IP-SERVER>:16969`.
+Setelah aktif, buka `http://<IP-SERVER>:16969` di browser dan selesaikan **Setup Wizard** awal langsung dari website (tanpa perlu mengedit `/etc/al-blaster/.env`).
 
 #### 2. Update / Upgrade yang Sudah Terinstall
 
@@ -114,11 +112,17 @@ sudo apt purge al-blaster
 
 | Method | Endpoint | Keterangan |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | Status kesehatan layanan |
+| `GET` | `/api/health` | Status kesehatan layanan & status setup |
+| `GET` / `POST` | `/api/setup` & `/api/setup/complete` | Setup awal satu kali melalui Web UI |
 | `POST` | `/api/messages` | Masukkan 1 pesan ke antrian (dukung `device_id` ID/nomor WA, `auto_failover`, `priority`, `idempotency_key`, `scheduled_at`) |
 | `POST` | `/api/messages/bulk` | Buat campaign & masukkan banyak penerima sekaligus (dukung `device_id`, `auto_failover`) |
 | `GET` | `/api/messages` | Daftar antrian/log dengan filter `status`, `campaign_id`, `search` |
 | `POST` | `/api/queue/pause` / `resume` | Jeda / lanjutkan antrian global |
-| `GET` | `/api/devices` & `POST /api/devices/sync` | Daftar & sinkronisasi perangkat dari GoWA |
-| `GET` / `PUT` | `/api/settings` | Baca & ubah konfigurasi GoWA serta aturan anti-ban |
-| `POST` | `/api/webhooks/gowa` | Penerima webhook GoWA (`device.reachout_timelock`, disconnect) |
+| `GET` / `POST` | `/api/devices` | Daftar & tambah perangkat WhatsApp baru (mulai pairing QR) |
+| `PATCH` / `DELETE` | `/api/devices/{id}` | Atur kuota, Device API Key, Webhook URL/Secret, atau hapus perangkat |
+| `POST` | `/api/devices/{id}/test-webhook` | Uji pengiriman webhook ke endpoint akun WA |
+| `POST` | `/api/devices/{id}/pair-code` | Minta kode pairing 8 karakter untuk menautkan via nomor HP |
+| `GET` | `/api/devices/{id}/pairing` | Ambil status pairing & QR SVG terbaru |
+| `POST` | `/api/devices/{id}/connect` / `disconnect` / `logout` | Kontrol koneksi & logout sesi WhatsApp perangkat |
+| `GET` | `/api/inbound` & `POST /api/inbound/{id}/retry-webhook` | Log pesan WhatsApp masuk & kirim ulang webhook |
+| `GET` / `PUT` | `/api/settings` | Baca & ubah seluruh konfigurasi gateway, Master API Key, serta aturan anti-ban |

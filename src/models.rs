@@ -6,11 +6,19 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Settings {
     pub id: i64,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub gowa_base_url: String,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub gowa_username: String,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub gowa_password: String,
     pub gowa_default_device_id: String,
     pub api_key: String,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub webhook_secret: String,
     pub default_country_code: String,
     pub queue_paused: bool,
@@ -29,18 +37,20 @@ pub struct Settings {
     pub check_number_before_send: bool,
     pub max_retries: i64,
     pub auto_pause_error_threshold: i64,
+    pub setup_completed: bool,
+    pub wa_device_name: String,
+    pub webhook_timeout_sec: i64,
     pub updated_at: String,
 }
 
 /// Safe view of Settings returned to the Web UI (masks secrets unless editing).
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsPublic {
-    pub gowa_base_url: String,
-    pub gowa_username: String,
-    pub has_gowa_password: bool,
     pub gowa_default_device_id: String,
     pub has_api_key: bool,
-    pub has_webhook_secret: bool,
+    pub setup_completed: bool,
+    pub wa_device_name: String,
+    pub webhook_timeout_sec: i64,
     pub default_country_code: String,
     pub queue_paused: bool,
     pub delay_min_ms: i64,
@@ -64,12 +74,11 @@ pub struct SettingsPublic {
 impl From<&Settings> for SettingsPublic {
     fn from(s: &Settings) -> Self {
         Self {
-            gowa_base_url: s.gowa_base_url.clone(),
-            gowa_username: s.gowa_username.clone(),
-            has_gowa_password: !s.gowa_password.is_empty(),
             gowa_default_device_id: s.gowa_default_device_id.clone(),
             has_api_key: !s.api_key.is_empty(),
-            has_webhook_secret: !s.webhook_secret.is_empty(),
+            setup_completed: s.setup_completed,
+            wa_device_name: s.wa_device_name.clone(),
+            webhook_timeout_sec: s.webhook_timeout_sec,
             default_country_code: s.default_country_code.clone(),
             queue_paused: s.queue_paused,
             delay_min_ms: s.delay_min_ms,
@@ -92,19 +101,16 @@ impl From<&Settings> for SettingsPublic {
     }
 }
 
-/// Partial update payload for settings. Empty password/secret fields leave existing values intact
+/// Partial update payload for settings. Empty secret fields leave existing values intact
 /// unless explicitly cleared via `clear_*` flags.
 #[derive(Debug, Deserialize)]
 pub struct UpdateSettingsRequest {
-    pub gowa_base_url: Option<String>,
-    pub gowa_username: Option<String>,
-    pub gowa_password: Option<String>,
-    pub clear_gowa_password: Option<bool>,
+    #[serde(alias = "default_device_id")]
     pub gowa_default_device_id: Option<String>,
     pub api_key: Option<String>,
     pub clear_api_key: Option<bool>,
-    pub webhook_secret: Option<String>,
-    pub clear_webhook_secret: Option<bool>,
+    pub wa_device_name: Option<String>,
+    pub webhook_timeout_sec: Option<i64>,
     pub default_country_code: Option<String>,
     pub queue_paused: Option<bool>,
     pub delay_min_ms: Option<i64>,
@@ -124,7 +130,31 @@ pub struct UpdateSettingsRequest {
     pub auto_pause_error_threshold: Option<i64>,
 }
 
-/// Registered / synced GoWA sender device slot with quota and anti-ban tracking.
+/// One-time setup wizard payload (valid only while `setup_completed = 0`).
+#[derive(Debug, Deserialize)]
+pub struct CompleteSetupRequest {
+    pub wa_device_name: Option<String>,
+    pub default_country_code: Option<String>,
+    pub timezone: Option<String>,
+    pub api_key: Option<String>,
+    pub clear_api_key: Option<bool>,
+    #[serde(alias = "default_device_id")]
+    pub gowa_default_device_id: Option<String>,
+    pub webhook_timeout_sec: Option<i64>,
+    pub delay_min_ms: Option<i64>,
+    pub delay_max_ms: Option<i64>,
+    pub batch_size: Option<i64>,
+    pub batch_cooldown_min_sec: Option<i64>,
+    pub batch_cooldown_max_sec: Option<i64>,
+    pub daily_limit_per_device: Option<i64>,
+    pub active_hours_enabled: Option<bool>,
+    pub active_hour_start: Option<String>,
+    pub active_hour_end: Option<String>,
+    pub simulate_typing: Option<bool>,
+    pub check_number_before_send: Option<bool>,
+}
+
+/// Registered WhatsApp sender device slot with quota, anti-ban, and per-device webhook/API key config.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Device {
     pub id: String,
@@ -144,8 +174,73 @@ pub struct Device {
     pub cooldown_reason: String,
     pub timelock_until: Option<String>,
     pub last_error: Option<String>,
+    #[serde(skip_serializing)]
+    pub device_api_key: String,
+    pub webhook_enabled: bool,
+    pub webhook_url: String,
+    #[serde(skip_serializing)]
+    pub webhook_api_key: String,
+    #[serde(skip_serializing)]
+    pub webhook_secret: String,
+    pub webhook_include_from_me: bool,
+    pub webhook_include_groups: bool,
+    pub webhook_last_status: Option<String>,
+    pub webhook_last_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevicePublic {
+    #[serde(flatten)]
+    pub device: Device,
+    pub has_device_api_key: bool,
+    pub device_api_key_hint: Option<String>,
+    pub has_webhook_api_key: bool,
+    pub webhook_api_key_hint: Option<String>,
+    pub has_webhook_secret: bool,
+    pub webhook_secret_hint: Option<String>,
+}
+
+impl From<Device> for DevicePublic {
+    fn from(device: Device) -> Self {
+        let has_device_api_key = !device.device_api_key.is_empty();
+        let device_api_key_hint = mask_secret_hint(&device.device_api_key);
+        let has_webhook_api_key = !device.webhook_api_key.is_empty();
+        let webhook_api_key_hint = mask_secret_hint(&device.webhook_api_key);
+        let has_webhook_secret = !device.webhook_secret.is_empty();
+        let webhook_secret_hint = mask_secret_hint(&device.webhook_secret);
+        Self {
+            device,
+            has_device_api_key,
+            device_api_key_hint,
+            has_webhook_api_key,
+            webhook_api_key_hint,
+            has_webhook_secret,
+            webhook_secret_hint,
+        }
+    }
+}
+
+pub fn mask_secret_hint(secret: &str) -> Option<String> {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= 8 {
+        return Some("••••".to_string());
+    }
+    let prefix: String = trimmed.chars().take(4).collect();
+    let suffix: String = trimmed
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    Some(format!("{prefix}••••{suffix}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +251,49 @@ pub struct UpdateDeviceRequest {
     pub clear_cooldown: Option<bool>,
     pub clear_timelock: Option<bool>,
     pub reset_errors: Option<bool>,
+    pub device_api_key: Option<String>,
+    pub clear_device_api_key: Option<bool>,
+    pub webhook_enabled: Option<bool>,
+    pub webhook_url: Option<String>,
+    pub webhook_api_key: Option<String>,
+    pub clear_webhook_api_key: Option<bool>,
+    pub webhook_secret: Option<String>,
+    pub clear_webhook_secret: Option<bool>,
+    pub webhook_include_from_me: Option<bool>,
+    pub webhook_include_groups: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateDeviceRequest {
+    pub id: Option<String>,
+    pub label: Option<String>,
+    /// Optional phone number to immediately request an 8-character pairing code alongside QR.
+    pub phone_number: Option<String>,
+    pub auto_connect: Option<bool>,
+    pub device_api_key: Option<String>,
+    pub webhook_enabled: Option<bool>,
+    pub webhook_url: Option<String>,
+    pub webhook_api_key: Option<String>,
+    pub webhook_secret: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PairCodeRequest {
+    pub phone_number: String,
+    pub custom_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingSnapshot {
+    pub device_id: String,
+    /// `idle` | `connecting` | `qr_ready` | `pair_code_ready` | `connected` | `expired` | `logged_out` | `error`
+    pub status: String,
+    pub qr_code: Option<String>,
+    pub qr_svg: Option<String>,
+    pub pair_code: Option<String>,
+    pub expires_at: Option<String>,
+    pub error: Option<String>,
+    pub updated_at: String,
 }
 
 /// Campaign grouping multiple recipient messages for blast tracking and pause/resume control.
@@ -317,6 +455,45 @@ pub struct QueueCounts {
     pub sent_today: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct InboundMessage {
+    pub id: i64,
+    pub device_id: String,
+    pub wa_message_id: String,
+    pub chat_jid: String,
+    pub sender_jid: String,
+    pub sender_phone: String,
+    pub push_name: String,
+    pub is_group: bool,
+    pub is_from_me: bool,
+    pub message_type: String,
+    pub text_body: String,
+    pub payload_json: String,
+    pub webhook_status: String,
+    pub webhook_attempts: i64,
+    pub webhook_http_status: Option<i64>,
+    pub webhook_error: Option<String>,
+    pub received_at: String,
+    pub delivered_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InboundFilterQuery {
+    pub device_id: Option<String>,
+    pub status: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DailyStatPoint {
+    pub date: String,
+    pub label: String,
+    pub sent: i64,
+    pub failed: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardStats {
     pub counts: QueueCounts,
@@ -324,6 +501,9 @@ pub struct DashboardStats {
     pub devices_total: i64,
     pub devices_ready: i64,
     pub active_campaigns: i64,
+    pub inbound_today: i64,
+    pub webhook_failed_today: i64,
+    pub daily_chart: Vec<DailyStatPoint>,
     pub server_time: String,
 }
 
@@ -335,6 +515,8 @@ pub enum LiveEvent {
     MessageUpdated { message_id: i64, status: String },
     QueueChanged,
     DevicesChanged,
+    PairingUpdated { pairing: PairingSnapshot },
+    InboundReceived { inbound: InboundMessage },
     ActivityLogged { log: ActivityLog },
 }
 

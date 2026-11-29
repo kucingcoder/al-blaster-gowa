@@ -3,8 +3,8 @@ use crate::anti_ban::{
     render_message,
 };
 use crate::db;
-use crate::gowa::{GowaClient, GowaSendError};
 use crate::models::{Device, LiveEvent, Message, Settings, WorkerSnapshot};
+use crate::wa_gateway::{WaGateway, WaSendError};
 use chrono::{DateTime, Duration, Utc};
 use rand::Rng;
 use rand::SeedableRng;
@@ -19,15 +19,19 @@ use tracing::{error, info, warn};
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
-    pub gowa: GowaClient,
+    pub wa: Arc<dyn WaGateway>,
     pub wake: Arc<Notify>,
     pub events_tx: broadcast::Sender<LiveEvent>,
     pub worker_snapshot: Arc<RwLock<WorkerSnapshot>>,
 }
 
 impl AppState {
-    pub fn new(pool: SqlitePool, gowa: GowaClient) -> Self {
-        let (events_tx, _) = broadcast::channel(256);
+    pub fn with_parts(
+        pool: SqlitePool,
+        wa: Arc<dyn WaGateway>,
+        wake: Arc<Notify>,
+        events_tx: broadcast::Sender<LiveEvent>,
+    ) -> Self {
         let worker_snapshot = Arc::new(RwLock::new(WorkerSnapshot {
             state: "starting".to_string(),
             detail: "Menginisialisasi dispatcher".to_string(),
@@ -38,11 +42,17 @@ impl AppState {
 
         Self {
             pool,
-            gowa,
-            wake: Arc::new(Notify::new()),
+            wa,
+            wake,
             events_tx,
             worker_snapshot,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn new(pool: SqlitePool, wa: Arc<dyn WaGateway>) -> Self {
+        let (events_tx, _) = broadcast::channel(256);
+        Self::with_parts(pool, wa, Arc::new(Notify::new()), events_tx)
     }
 
     pub fn notify_worker(&self) {
@@ -86,20 +96,20 @@ impl AppState {
     }
 }
 
-/// Sync GoWA device slots into local `devices` table while preserving anti-ban counters and user toggles.
-pub async fn sync_devices_from_gowa(state: &AppState) -> Result<Vec<Device>, String> {
+/// Refresh local `devices` table rows using live runtime states from the built-in WhatsApp gateway.
+pub async fn sync_devices_runtime(state: &AppState) -> Result<Vec<Device>, String> {
     let settings = db::get_settings(&state.pool)
         .await
         .map_err(|e| e.to_string())?;
-    let remote = state.gowa.list_devices(&settings).await?;
+    let runtime = state.wa.list_runtime_states().await;
     let now = Utc::now();
     let now_str = now.to_rfc3339();
     let today = current_date_in_tz(&settings.timezone, now);
 
-    for dev in &remote {
+    for (id, snap) in &runtime {
         let existing: Option<Device> =
             sqlx::query_as("SELECT * FROM devices WHERE id = ?")
-                .bind(&dev.id)
+                .bind(id)
                 .fetch_optional(&state.pool)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -110,22 +120,18 @@ pub async fn sync_devices_from_gowa(state: &AppState) -> Result<Vec<Device>, Str
                 UPDATE devices
                 SET phone_number = CASE WHEN ? != '' THEN ? ELSE phone_number END,
                     jid = CASE WHEN ? != '' THEN ? ELSE jid END,
-                    label = CASE WHEN label = '' THEN ? ELSE label END,
-                    omit_device_header = ?,
                     gowa_state = ?,
                     updated_at = ?
                 WHERE id = ?
                 "#,
             )
-            .bind(&dev.phone_number)
-            .bind(&dev.phone_number)
-            .bind(&dev.jid)
-            .bind(&dev.jid)
-            .bind(&dev.label)
-            .bind(dev.omit_device_header)
-            .bind(&dev.state)
+            .bind(&snap.phone_number)
+            .bind(&snap.phone_number)
+            .bind(&snap.jid)
+            .bind(&snap.jid)
+            .bind(&snap.state)
             .bind(&now_str)
-            .bind(&dev.id)
+            .bind(id)
             .execute(&state.pool)
             .await
             .map_err(|e| e.to_string())?;
@@ -135,15 +141,14 @@ pub async fn sync_devices_from_gowa(state: &AppState) -> Result<Vec<Device>, Str
                 INSERT INTO devices (
                     id, label, phone_number, jid, omit_device_header, enabled, gowa_state,
                     sent_today, sent_today_date, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 1, ?, 0, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, 0, 1, ?, 0, ?, ?, ?)
                 "#,
             )
-            .bind(&dev.id)
-            .bind(&dev.label)
-            .bind(&dev.phone_number)
-            .bind(&dev.jid)
-            .bind(dev.omit_device_header)
-            .bind(&dev.state)
+            .bind(id)
+            .bind(id)
+            .bind(&snap.phone_number)
+            .bind(&snap.jid)
+            .bind(&snap.state)
             .bind(&today)
             .bind(&now_str)
             .bind(&now_str)
@@ -164,21 +169,16 @@ pub async fn sync_devices_from_gowa(state: &AppState) -> Result<Vec<Device>, Str
 pub async fn run_dispatcher(state: AppState) {
     info!("al-blaster smart dispatcher started");
     let mut rng = StdRng::from_entropy();
-    let mut initial_sync_attempted = false;
 
     loop {
-        if let Err(err) = dispatch_iteration(&state, &mut rng, &mut initial_sync_attempted).await {
+        if let Err(err) = dispatch_iteration(&state, &mut rng).await {
             error!("Dispatcher loop error: {err}");
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         }
     }
 }
 
-async fn dispatch_iteration(
-    state: &AppState,
-    rng: &mut StdRng,
-    initial_sync_attempted: &mut bool,
-) -> Result<(), String> {
+async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), String> {
     let settings = db::get_settings(&state.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -207,17 +207,6 @@ async fn dispatch_iteration(
             .await;
         wait_or_wake(&state.wake, std::time::Duration::from_secs(15)).await;
         return Ok(());
-    }
-
-    if !*initial_sync_attempted {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
-        *initial_sync_attempted = true;
-        if count == 0 {
-            let _ = sync_devices_from_gowa(state).await;
-        }
     }
 
     let now_str = now.to_rfc3339();
@@ -463,7 +452,7 @@ fn device_issue_reason(
         return Some("dinonaktifkan");
     }
     if dev.gowa_state == "disconnected" {
-        return Some("terputus/logout di GoWA");
+        return Some("terputus/belum tersambung ke WhatsApp");
     }
     if dev
         .timelock_until
@@ -596,7 +585,7 @@ fn diagnose_device_wait(
     if ordered.is_empty() {
         return (
             "no_healthy_device".to_string(),
-            "Belum ada perangkat GoWA yang aktif/tersinkron".to_string(),
+            "Belum ada perangkat WhatsApp yang ditambahkan/aktif".to_string(),
             None,
             10,
         );
@@ -664,7 +653,7 @@ fn diagnose_device_wait(
                 if primary.gowa_state == "disconnected" {
                     return (
                         "no_healthy_device".to_string(),
-                        format!("Perangkat {} sedang terputus di GoWA", primary.label),
+                        format!("Perangkat {} belum tersambung / terputus dari WhatsApp", primary.label),
                         None,
                         10,
                     );
@@ -683,7 +672,7 @@ fn diagnose_device_wait(
             if let Some(spec) = missing_spec {
                 return (
                     "no_healthy_device".to_string(),
-                    format!("Perangkat target '{spec}' tidak ditemukan di GoWA"),
+                    format!("Perangkat target '{spec}' tidak ditemukan di daftar perangkat"),
                     None,
                     10,
                 );
@@ -695,7 +684,7 @@ fn diagnose_device_wait(
     if enabled.is_empty() {
         return (
             "no_healthy_device".to_string(),
-            "Belum ada perangkat GoWA yang aktif/tersinkron".to_string(),
+            "Belum ada perangkat WhatsApp yang ditambahkan/aktif".to_string(),
             None,
             10,
         );
@@ -751,7 +740,7 @@ fn diagnose_device_wait(
 
     (
         "no_healthy_device".to_string(),
-        "Semua perangkat aktif sedang terputus di GoWA".to_string(),
+        "Semua perangkat aktif sedang terputus dari WhatsApp".to_string(),
         None,
         10,
     )
@@ -869,17 +858,11 @@ async fn process_selected_job(
         })
         .await;
 
-    let gowa_device_header = if device.omit_device_header {
-        None
-    } else {
-        Some(device.id.as_str())
-    };
-
     // Optional pre-flight WhatsApp registration check
     if settings.check_number_before_send && !msg.recipient.contains('@') {
         if let Ok(false) = state
-            .gowa
-            .check_number(settings, gowa_device_header, &msg.recipient)
+            .wa
+            .check_number(&device.id, &msg.recipient)
             .await
         {
             let finish_time = Utc::now().to_rfc3339();
@@ -922,22 +905,21 @@ async fn process_selected_job(
     // Optional human typing presence indicator
     if settings.simulate_typing && msg.recipient != "status@broadcast" {
         state
-            .gowa
-            .send_typing_presence(settings, gowa_device_header, &msg.recipient, "start")
+            .wa
+            .send_typing(&device.id, &msg.recipient, true)
             .await;
         let typing_ms = rng.gen_range(1000..=2400);
         tokio::time::sleep(std::time::Duration::from_millis(typing_ms)).await;
         state
-            .gowa
-            .send_typing_presence(settings, gowa_device_header, &msg.recipient, "stop")
+            .wa
+            .send_typing(&device.id, &msg.recipient, false)
             .await;
     }
 
     let send_res = state
-        .gowa
+        .wa
         .send_message(
-            settings,
-            gowa_device_header,
+            &device.id,
             &msg.recipient,
             &msg.message_type,
             &rendered,
@@ -1048,7 +1030,7 @@ async fn handle_send_error(
     settings: &Settings,
     msg: &Message,
     device: &Device,
-    err: GowaSendError,
+    err: WaSendError,
     rng: &mut StdRng,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
@@ -1057,7 +1039,7 @@ async fn handle_send_error(
     let current_attempts = msg.attempts + 1;
 
     match err {
-        GowaSendError::RateLimitedOrTimelock(_) => {
+        WaSendError::RateLimitedOrTimelock(_) => {
             let timelock_until = (now + Duration::minutes(15)).to_rfc3339();
             sqlx::query(
                 r#"
@@ -1112,7 +1094,7 @@ async fn handle_send_error(
                 )
                 .await;
         }
-        GowaSendError::DeviceDisconnected(_) => {
+        WaSendError::DeviceDisconnected(_) => {
             sqlx::query(
                 r#"
                 UPDATE devices
@@ -1154,48 +1136,14 @@ async fn handle_send_error(
             state
                 .log_activity(
                     "error",
-                    "gowa",
+                    "whatsapp",
                     Some(&device.id),
-                    &format!("Device {} terputus di GoWA: {}", device.label, err_msg),
+                    &format!("Device {} terputus dari WhatsApp: {}", device.label, err_msg),
                     None,
                 )
                 .await;
         }
-        GowaSendError::Unauthorized(_) => {
-            sqlx::query("UPDATE settings SET queue_paused = 1, updated_at = ? WHERE id = 1")
-                .bind(&now_str)
-                .execute(&state.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-
-            sqlx::query(
-                r#"
-                UPDATE messages
-                SET status = 'queued',
-                    attempts = MAX(0, attempts - 1),
-                    last_error = ?,
-                    updated_at = ?
-                WHERE id = ?
-                "#,
-            )
-            .bind(&err_msg)
-            .bind(&now_str)
-            .bind(msg.id)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
-
-            state
-                .log_activity(
-                    "error",
-                    "gowa",
-                    Some(&device.id),
-                    "Autentikasi Basic Auth ke GoWA gagal — antrian dijeda otomatis",
-                    None,
-                )
-                .await;
-        }
-        GowaSendError::InvalidPayload(_) => {
+        WaSendError::InvalidPayload(_) => {
             sqlx::query(
                 r#"
                 UPDATE messages
@@ -1225,7 +1173,7 @@ async fn handle_send_error(
                 )
                 .await;
         }
-        GowaSendError::Transient(_) => {
+        WaSendError::Transient(_) => {
             let new_err_count = device.consecutive_errors + 1;
             let should_cooldown = settings.auto_pause_error_threshold > 0
                 && new_err_count >= settings.auto_pause_error_threshold;
@@ -1370,72 +1318,134 @@ async fn wait_or_wake(notify: &Notify, duration: std::time::Duration) -> bool {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use axum::{Router, extract::State as AxumState, http::HeaderMap, routing::{get, post}};
-    use serde_json::{Value, json};
-    use tokio::net::TcpListener;
+    use crate::models::PairingSnapshot;
+    use crate::wa_gateway::{DeviceRuntimeSnapshot, WaSendSuccess};
+    use async_trait::async_trait;
+    use serde_json::json;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
     use tokio::sync::Mutex;
 
     #[derive(Clone, Default)]
-    struct MockGowaStore {
+    struct MockWaGateway {
         sent: Arc<Mutex<Vec<(String, String, String)>>>,
+        disconnected_devices: Arc<Mutex<HashSet<String>>>,
+        runtime: Arc<Mutex<HashMap<String, DeviceRuntimeSnapshot>>>,
     }
 
-    async fn mock_devices() -> axum::Json<Value> {
-        axum::Json(json!({
-            "code": "SUCCESS",
-            "results": [
-                { "id": "dev-a", "phone_number": "628111", "display_name": "Device A", "state": "logged_in", "jid": "628111@s.whatsapp.net" },
-                { "id": "dev-b", "phone_number": "628222", "display_name": "Device B", "state": "logged_in", "jid": "628222@s.whatsapp.net" }
-            ]
-        }))
+    impl MockWaGateway {
+        async fn seed_two_logged_in(&self) {
+            let mut rt = self.runtime.lock().await;
+            rt.insert(
+                "dev-a".to_string(),
+                DeviceRuntimeSnapshot {
+                    state: "logged_in".to_string(),
+                    phone_number: "628111".to_string(),
+                    jid: "628111@s.whatsapp.net".to_string(),
+                },
+            );
+            rt.insert(
+                "dev-b".to_string(),
+                DeviceRuntimeSnapshot {
+                    state: "logged_in".to_string(),
+                    phone_number: "628222".to_string(),
+                    jid: "628222@s.whatsapp.net".to_string(),
+                },
+            );
+        }
     }
 
-    async fn mock_send(
-        AxumState(store): AxumState<MockGowaStore>,
-        headers: HeaderMap,
-        axum::Json(payload): axum::Json<Value>,
-    ) -> axum::Json<Value> {
-        let dev = headers
-            .get("x-device-id")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("unknown")
-            .to_string();
-        let phone = payload["phone"].as_str().unwrap_or("").to_string();
-        let msg = payload["message"].as_str().unwrap_or("").to_string();
-        let mut guard = store.sent.lock().await;
-        let idx = guard.len() + 1;
-        guard.push((dev, phone, msg));
-        axum::Json(json!({
-            "code": "SUCCESS",
-            "results": { "message_id": format!("GOWA-{idx}"), "status": "Message sent" }
-        }))
+    #[async_trait]
+    impl WaGateway for MockWaGateway {
+        async fn check_number(&self, _device_id: &str, _phone: &str) -> Result<bool, WaSendError> {
+            Ok(true)
+        }
+
+        async fn send_typing(&self, _device_id: &str, _recipient: &str, _composing: bool) {}
+
+        async fn send_message(
+            &self,
+            device_id: &str,
+            recipient: &str,
+            _message_type: &str,
+            text: &str,
+            _media_url: &str,
+        ) -> Result<WaSendSuccess, WaSendError> {
+            if self.disconnected_devices.lock().await.contains(device_id) {
+                return Err(WaSendError::DeviceDisconnected(
+                    "device is not logged in".to_string(),
+                ));
+            }
+            let mut guard = self.sent.lock().await;
+            let idx = guard.len() + 1;
+            guard.push((
+                device_id.to_string(),
+                recipient.to_string(),
+                text.to_string(),
+            ));
+            Ok(WaSendSuccess {
+                message_id: Some(format!("WA-{idx}")),
+            })
+        }
+
+        async fn list_runtime_states(&self) -> HashMap<String, DeviceRuntimeSnapshot> {
+            self.runtime.lock().await.clone()
+        }
+
+        async fn start_session(
+            &self,
+            _device_id: &str,
+            _phone_for_pair_code: Option<String>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn request_pair_code(
+            &self,
+            _device_id: &str,
+            _phone: &str,
+            _custom_code: Option<String>,
+        ) -> Result<String, String> {
+            Ok("ABCD-EFGH".to_string())
+        }
+
+        async fn disconnect_session(&self, _device_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn logout_session(&self, _device_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn delete_session(&self, _device_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn get_pairing_state(&self, _device_id: &str) -> Option<PairingSnapshot> {
+            None
+        }
+
+        async fn shutdown_all(&self) {}
+    }
+
+    fn test_config(default_device: &str) -> AppConfig {
+        AppConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            database_url: "sqlite::memory:".to_string(),
+            sessions_dir: PathBuf::from("/tmp/al-blaster-test-sessions"),
+            wa_device_name: "al-blaster".to_string(),
+            initial_api_key: String::new(),
+            initial_default_device_id: default_device.to_string(),
+        }
     }
 
     #[tokio::test]
     async fn dispatcher_uses_pinned_default_without_switching_by_default() {
-        let store = MockGowaStore::default();
-        let mock_router = Router::new()
-            .route("/devices", get(mock_devices))
-            .route("/send/message", post(mock_send))
-            .with_state(store.clone());
+        let gw = Arc::new(MockWaGateway::default());
+        gw.seed_two_logged_in().await;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, mock_router).await;
-        });
-
-        let cfg = AppConfig {
-            host: "127.0.0.1".to_string(),
-            port: 0,
-            database_url: "sqlite::memory:".to_string(),
-            initial_api_key: String::new(),
-            initial_gowa_base_url: format!("http://{addr}"),
-            initial_gowa_username: String::new(),
-            initial_gowa_password: String::new(),
-            initial_gowa_default_device_id: String::new(),
-            initial_webhook_secret: String::new(),
-        };
+        let cfg = test_config("");
         let pool = db::init_pool(&cfg).await.unwrap();
         sqlx::query(
             "UPDATE settings SET delay_min_ms = 500, delay_max_ms = 500, batch_size = 5, active_hours_enabled = 0, simulate_typing = 0 WHERE id = 1",
@@ -1444,8 +1454,8 @@ mod tests {
         .await
         .unwrap();
 
-        let state = AppState::new(pool.clone(), GowaClient::new());
-        let devs = sync_devices_from_gowa(&state).await.unwrap();
+        let state = AppState::new(pool.clone(), gw.clone());
+        let devs = sync_devices_runtime(&state).await.unwrap();
         assert_eq!(devs.len(), 2);
 
         let now = Utc::now().to_rfc3339();
@@ -1489,7 +1499,7 @@ mod tests {
         }
         handle.abort();
 
-        let recorded = store.sent.lock().await;
+        let recorded = gw.sent.lock().await;
         assert_eq!(recorded.len(), 3);
         assert!(recorded.iter().all(|(d, _, _)| d == "dev-a"));
         for (_, _, text) in recorded.iter() {
@@ -1501,63 +1511,11 @@ mod tests {
 
     #[tokio::test]
     async fn dispatcher_fails_over_when_requested_on_device_disconnect() {
-        let store = MockGowaStore::default();
-        let mock_router = Router::new()
-            .route("/devices", get(mock_devices))
-            .route(
-                "/send/message",
-                post(
-                    |AxumState(store): AxumState<MockGowaStore>,
-                     headers: HeaderMap,
-                     axum::Json(payload): axum::Json<Value>| async move {
-                        let dev = headers
-                            .get("x-device-id")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("unknown")
-                            .to_string();
-                        if dev == "dev-a" {
-                            return (
-                                axum::http::StatusCode::BAD_REQUEST,
-                                axum::Json(json!({
-                                    "code": "DEVICE_DISCONNECTED",
-                                    "message": "device is not logged in"
-                                })),
-                            );
-                        }
-                        let phone = payload["phone"].as_str().unwrap_or("").to_string();
-                        let msg = payload["message"].as_str().unwrap_or("").to_string();
-                        let mut guard = store.sent.lock().await;
-                        let idx = guard.len() + 1;
-                        guard.push((dev, phone, msg));
-                        (
-                            axum::http::StatusCode::OK,
-                            axum::Json(json!({
-                                "code": "SUCCESS",
-                                "results": { "message_id": format!("GOWA-{idx}") }
-                            })),
-                        )
-                    },
-                ),
-            )
-            .with_state(store.clone());
+        let gw = Arc::new(MockWaGateway::default());
+        gw.seed_two_logged_in().await;
+        gw.disconnected_devices.lock().await.insert("dev-a".to_string());
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, mock_router).await;
-        });
-
-        let cfg = AppConfig {
-            host: "127.0.0.1".to_string(),
-            port: 0,
-            database_url: "sqlite::memory:".to_string(),
-            initial_api_key: String::new(),
-            initial_gowa_base_url: format!("http://{addr}"),
-            initial_gowa_username: String::new(),
-            initial_gowa_password: String::new(),
-            initial_gowa_default_device_id: "dev-a".to_string(),
-            initial_webhook_secret: String::new(),
-        };
+        let cfg = test_config("dev-a");
         let pool = db::init_pool(&cfg).await.unwrap();
         sqlx::query(
             "UPDATE settings SET delay_min_ms = 500, delay_max_ms = 500, active_hours_enabled = 0, simulate_typing = 0 WHERE id = 1",
@@ -1566,8 +1524,8 @@ mod tests {
         .await
         .unwrap();
 
-        let state = AppState::new(pool.clone(), GowaClient::new());
-        sync_devices_from_gowa(&state).await.unwrap();
+        let state = AppState::new(pool.clone(), gw.clone());
+        sync_devices_runtime(&state).await.unwrap();
 
         let now = Utc::now().to_rfc3339();
         sqlx::query(
@@ -1603,7 +1561,7 @@ mod tests {
         }
         handle.abort();
 
-        let recorded = store.sent.lock().await;
+        let recorded = gw.sent.lock().await;
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, "dev-b");
     }
@@ -1629,6 +1587,15 @@ mod tests {
             cooldown_reason: String::new(),
             timelock_until: None,
             last_error: None,
+            device_api_key: String::new(),
+            webhook_enabled: false,
+            webhook_url: String::new(),
+            webhook_api_key: String::new(),
+            webhook_secret: String::new(),
+            webhook_include_from_me: false,
+            webhook_include_groups: true,
+            webhook_last_status: None,
+            webhook_last_at: None,
             created_at: created_at.to_string(),
             updated_at: created_at.to_string(),
         };
@@ -1658,6 +1625,9 @@ mod tests {
             check_number_before_send: false,
             max_retries: 3,
             auto_pause_error_threshold: 5,
+            setup_completed: true,
+            wa_device_name: "al-blaster".to_string(),
+            webhook_timeout_sec: 15,
             updated_at: now.to_rfc3339(),
         };
 
@@ -1779,25 +1749,15 @@ mod tests {
 
     #[tokio::test]
     async fn idle_dispatch_handles_empty_queue_cleanly() {
-        let cfg = AppConfig {
-            host: "127.0.0.1".to_string(),
-            port: 0,
-            database_url: "sqlite::memory:".to_string(),
-            initial_api_key: String::new(),
-            initial_gowa_base_url: "http://127.0.0.1:9".to_string(),
-            initial_gowa_username: String::new(),
-            initial_gowa_password: String::new(),
-            initial_gowa_default_device_id: String::new(),
-            initial_webhook_secret: String::new(),
-        };
+        let gw = Arc::new(MockWaGateway::default());
+        let cfg = test_config("");
         let pool = db::init_pool(&cfg).await.unwrap();
-        let state = AppState::new(pool, GowaClient::new());
+        let state = AppState::new(pool, gw);
         let mut rng = StdRng::seed_from_u64(1);
-        let mut synced = true;
 
         // Wake the select immediately so the iteration returns right after updating snapshot
         state.notify_worker();
-        dispatch_iteration(&state, &mut rng, &mut synced)
+        dispatch_iteration(&state, &mut rng)
             .await
             .expect("empty queue dispatch succeeds");
 

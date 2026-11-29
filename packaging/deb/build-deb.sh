@@ -85,9 +85,9 @@ Installed-Size: ${INSTALLED_SIZE}
 Maintainer: al-blaster <137396727+kucingcoder@users.noreply.github.com>
 Depends: ${DEPENDS}
 Recommends: systemd
-Description: Smart WhatsApp Queue, Anti-Ban Scheduler & Blaster powered by GoWA
- Smart WhatsApp queue manager, anti-ban scheduler, and message blaster
- built with Rust (Axum + SQLite) and an embedded React Web UI, powered by GoWA.
+Description: Standalone Pure-Rust WhatsApp Gateway, Queue & Anti-Ban Blaster
+ Standalone WhatsApp gateway, smart queue manager, and anti-ban blaster
+ built in pure Rust (Axum + SQLite + whatsapp-rust) with embedded React Web UI.
  .
  Installed to /etc/al-blaster and managed as the al-blaster.service daemon.
 EOF

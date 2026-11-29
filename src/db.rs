@@ -44,16 +44,13 @@ async fn ensure_initial_settings(pool: &SqlitePool, config: &AppConfig) -> AppRe
             r#"
             INSERT INTO settings (
                 id, gowa_base_url, gowa_username, gowa_password, gowa_default_device_id,
-                api_key, webhook_secret, updated_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+                api_key, webhook_secret, setup_completed, wa_device_name, webhook_timeout_sec, updated_at
+            ) VALUES (1, '', '', '', ?, ?, '', 0, ?, 15, ?)
             "#,
         )
-        .bind(&config.initial_gowa_base_url)
-        .bind(&config.initial_gowa_username)
-        .bind(&config.initial_gowa_password)
-        .bind(&config.initial_gowa_default_device_id)
+        .bind(&config.initial_default_device_id)
         .bind(&config.initial_api_key)
-        .bind(&config.initial_webhook_secret)
+        .bind(&config.wa_device_name)
         .bind(&now)
         .execute(pool)
         .await?;
