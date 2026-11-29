@@ -1,29 +1,86 @@
 # al-blaster
 
-WhatsApp Gateway + Sistem manajemen antrian, penjadwalan cerdas, dan *anti-ban engine* yang **100% mandiri (Pure Rust)** berbasis **Axum + SQLite + `whatsapp-rust`** dengan **Web UI (React + Vite)** ter-embed dalam satu binary — tanpa dependensi Node.js runtime maupun aplikasi pihak ketiga (seperti GoWA).
+Aplikasi **WhatsApp Gateway & Pengirim Pesan Massal (Blaster)** mandiri yang ringan, dikelola sepenuhnya lewat tampilan web (*Web Dashboard*), menjaga privasi (tanpa menyimpan riwayat chat), dan dilengkapi perlindungan **anti-ban** agar nomor WhatsApp tetap aman.
+
+> **Untuk Pengguna Umum:** Ikuti panduan install dan cara pakai di bawah ini (tidak perlu keahlian coding).  
+> **Untuk Developer / Maintainer:** Lihat bagian [Untuk Developer & Maintainer](#untuk-developer--maintainer) untuk build dari source code, packaging `.deb`, dan daftar endpoint API.
+
+---
+
+## Cara Install & Pakai (Untuk Pengguna Umum)
+
+### 1. Install di Server / Komputer (Ubuntu & Debian)
+
+Mendukung arsitektur `amd64` (x86_64) dan `arm64` (ARM64/Raspberry Pi). Jalankan satu perintah ini di terminal:
+
+```bash
+curl -fsSL https://kucingcoder.github.io/al-blaster-gowa/install.sh | sudo sh
+```
+
+Perintah di atas otomatis memasang `al-blaster` dan menjalankannya sebagai layanan latar belakang (*background service*).
+
+### 2. Pengaturan Awal lewat Browser
+
+1. Buka browser dan akses `http://<IP-SERVER>:16969` (atau `http://localhost:16969` jika dijalankan di komputer sendiri).
+2. Ikuti **Setup Wizard** di layar untuk membuat password admin, memilih zona waktu, mengatur profil anti-ban, serta menyiapkan akun WA dan API Key pertama.
+3. Tidak perlu mengedit file konfigurasi secara manual.
+
+### 3. Hubungkan Nomor WhatsApp
+
+1. Masuk ke dashboard menggunakan password admin yang baru dibuat.
+2. Buka menu **Perangkat WA**, tambahkan perangkat baru, lalu hubungkan lewat **Scan QR Code** atau **Kode Pairing 8 karakter** dari aplikasi WhatsApp di HP Anda.
+
+### 4. Update, Cek Status & Hapus
+
+```bash
+# Update ke versi terbaru (pengaturan & akun WA tetap aman)
+sudo apt-get update && sudo apt-get upgrade
+
+# Cek status layanan & lihat log
+sudo systemctl status al-blaster
+sudo journalctl -u al-blaster -f
+
+# Hapus aplikasi (tetap simpan pengaturan & database)
+sudo apt remove al-blaster
+
+# Hapus total beserta seluruh data & pengaturan
+sudo apt purge al-blaster
+```
+
+---
 
 ## Fitur Utama
 
-- **Built-in Pure-Rust WhatsApp Gateway (Tanpa Sync Percakapan & Tanpa Simpan Pesan):**
-  - Koneksi langsung multi-device ke server WhatsApp menggunakan Noise/Signal protocol (`whatsapp-rust`), mendukung **Scan QR Code (SVG)** dan **Pairing Code 8 karakter** langsung dari Web UI maupun REST API, dengan penyimpanan kredensial Signal/session terisolasi per perangkat (`sessions/`).
-  - **Zero-Retention & No History Sync:** Secara sengaja menonaktifkan sinkronisasi riwayat/isi percakapan WhatsApp (`skip_history_sync` + `require_full_sync = false`), tidak menulis payload pesan maupun secret pesan ke store sesi, dan otomatis menghapus antrian pesan begitu selesai diproses sehingga tidak ada riwayat pesan maupun chat yang tersimpan di database.
-- **100% Web-Managed + First-Time Setup Wizard:** Tidak perlu mengedit `.env` saat pertama kali menjalankan atau meng-install `.deb`. Saat Web UI pertama kali dibuka, *Setup Wizard* memandu pengaturan nama gateway WhatsApp, zona waktu, **Password Admin Dashboard** (cookie `HttpOnly` PBKDF2-HMAC-SHA256), profil anti-ban, serta akun WA & API Key pertama.
-- **Pemisahan Login Dashboard vs Multi API Keys & Webhook Pass-Through per Akun:**
-  - **Login Dashboard** memakai Password Admin (API Key tidak dapat digunakan untuk masuk ke Web UI).
-  - **Multi API Keys (`X-API-Key` / `Authorization: Bearer`):** Buat banyak API Key sekaligus di menu **API Keys** (tersimpan sebagai hash SHA-256), mendukung role **Full API (Master)** maupun **Scoped** (dibatasi ke 1 atau gabungan beberapa nomor WhatsApp), lengkap dengan toggle aktif/nonaktif & hapus.
-  - **Webhook Forward Langsung per Akun (Stateless):** Setiap nomor WhatsApp dapat memiliki **Webhook URL**, **Webhook API Key / Bearer Token**, dan **HMAC-SHA256 Secret** (`X-Webhook-Signature-256`) untuk meneruskan pesan masuk langsung dari memori ke Web API eksternal secara real-time tanpa menyimpannya ke database.
-- **Antrian Persisten SQLite (WAL Mode):** Pesan tetap aman saat aplikasi restart; pesan berstatus `processing` otomatis dipulihkan saat startup.
-- **Smart Anti-Ban Engine:**
-  - **Jeda Acak Manusiawi (*Triangular Random Jitter*):** Menjaga jeda antar pesan di rentang minimal–maksimal (plus variasi panjang pesan) agar tidak terlihat seperti bot.
-  - **Batch Cooldown Otomatis:** Setelah mengirim *N* pesan pada satu perangkat, perangkat beristirahat otomatis sesuai rentang *cooldown*.
-  - **Jam Kirim Aktif (*Active Hours*):** Membatasi blast pada jam kerja (mengikuti timezone IANA seperti `Asia/Jakarta`), dengan opsi bypass khusus untuk pesan **Urgent / OTP** (`priority >= 10`).
-  - **Spintax & Variabel Personal:** Mendukung nested spintax `{Halo|Hai|Selamat {pagi|siang}}` dan substitusi `{{name}}` agar isi blast bervariasi.
-  - **Pengirim Terkunci & Opt-in Failover + Kuota Harian:** Secara default mengirim lewat nomor/akun pilihan (atau `Default Device ID` / perangkat aktif pertama) tanpa pindah nomor; mendukung pencocokan `device_id` via ID perangkat maupun nomor WA, serta opsi `auto_failover: true` per request untuk berpindah otomatis hanya saat perangkat utama bermasalah (terputus, timelock, error beruntun, atau kuota harian habis).
-  - **Simulasi Mengetik & Cek Nomor:** Opsional mengirim indikator mengetik (`composing`/`paused`) serta memeriksa registrasi WhatsApp sebelum mengirim.
-  - **Deteksi Timelock & Rate Limit Otomatis:** Saat server WhatsApp merespons nack `463` / `429` (`reachout_timelock`), perangkat otomatis diberi masa jeda pengamanan.
-- **Single Binary:** Hasil build Vite (`web/dist`) di-embed langsung ke dalam binary Rust menggunakan `rust-embed`.
+- **Langsung Terhubung ke WhatsApp (Multi-Nomor):** Mendukung koneksi beberapa nomor WhatsApp sekaligus lewat **Scan QR Code** maupun **Kode Pairing 8 karakter**, tanpa perlu menginstall Node.js atau aplikasi pihak ketiga tambahan.
+- **Privasi Terjaga (Tanpa Simpan Riwayat Chat):** Tidak menyinkronkan percakapan WhatsApp Anda dan otomatis menghapus pesan dari antrian segera setelah selesai diproses.
+- **100% Dikelola lewat Web Dashboard:** Semua pengaturan tersedia di browser, lengkap dengan *Setup Wizard* awal dan pemisahan antara login dashboard (password admin) dengan akses integrasi (API Key).
+- **Perlindungan Anti-Ban Cerdas:**
+  - **Jeda Acak Manusiawi:** Mengatur jeda antar pesan secara acak agar tidak terdeteksi sebagai bot.
+  - **Istirahat Otomatis per Batch:** Berhenti sejenak secara otomatis setiap selesai mengirim sejumlah pesan.
+  - **Jam Kirim Aktif & Prioritas OTP:** Membatasi pengiriman massal hanya di jam kerja sesuai zona waktu, sambil tetap mengizinkan pesan penting/OTP langsung terkirim.
+  - **Variasi Pesan (*Spintax* & Nama):** Mendukung variasi kata `{Halo|Hai|Selamat {pagi|siang}}` dan nama penerima `{{name}}` agar setiap pesan tidak identik.
+  - **Kuota Harian & Pengaman Batas Kirim:** Membatasi jumlah pesan per hari, opsional menampilkan status mengetik dan cek nomor aktif sebelum mengirim, mendukung *auto-failover* ke nomor cadangan jika diperlukan, serta otomatis mengistirahatkan perangkat jika WhatsApp memberi peringatan batas kirim.
+- **Siap Terhubung ke Sistem Lain:** Bisa membuat banyak API Key (akses penuh atau khusus nomor tertentu) serta mengatur Webhook per nomor WhatsApp. Panduan lengkapnya tersedia langsung di menu **Dokumentasi API** pada Web Dashboard.
 
-## Menjalankan Aplikasi
+---
+
+## Untuk Developer & Maintainer
+
+### Arsitektur & Detail Teknis
+
+- **Single Binary (Pure Rust):** Backend dibangun dengan **Axum + SQLite (WAL mode) + `whatsapp-rust`** (koneksi multi-device langsung via protokol Noise/Signal), sedangkan frontend **React + Vite** (`web/dist`) di-embed langsung ke dalam binary menggunakan `rust-embed`.
+- **Zero-Retention & No History Sync:** Secara sengaja menonaktifkan sinkronisasi riwayat percakapan (`skip_history_sync` + `require_full_sync = false`), tidak menyimpan payload/secret pesan di session store (`sessions/`), dan otomatis membersihkan antrian setelah terkirim. Pesan berstatus `processing` tetap dipulihkan saat startup jika aplikasi restart.
+- **Keamanan & Integrasi:**
+  - Login Web UI memakai cookie `HttpOnly` dengan hashing password **PBKDF2-HMAC-SHA256** (API Key tidak dapat dipakai login ke dashboard).
+  - Multi API Key (`X-API-Key` / `Authorization: Bearer`) disimpan sebagai hash **SHA-256**, mendukung role **Full API (Master)** maupun **Scoped** (dibatasi ke satu atau beberapa nomor WA).
+  - **Stateless Webhook Forward:** Pesan masuk diteruskan langsung dari memori per akun WA dengan dukungan **Webhook URL**, **Bearer Token / API Key**, dan **HMAC-SHA256 Secret** (`X-Webhook-Signature-256`).
+- **Detail Engine Anti-Ban:**
+  - *Triangular Random Jitter* untuk jeda kirim (termasuk variasi panjang pesan).
+  - *Active Hours* berbasis timezone IANA (mis. `Asia/Jakarta`) dengan bypass untuk pesan `priority >= 10`.
+  - Pengirim terkunci secara default (mencocokkan `device_id` via ID perangkat atau nomor WA, atau fallback ke `Default Device ID` / perangkat aktif pertama), dengan opt-in `auto_failover: true` per request saat perangkat utama terputus, timelock, error beruntun, atau kuota harian habis.
+  - Simulasi mengetik (`composing`/`paused`), cek registrasi nomor WhatsApp, dan cooldown pengamanan otomatis saat server WhatsApp mengembalikan nack `463` / `429` (`reachout_timelock`).
+
+### Menjalankan dari Source
 
 1. Build Web UI terlebih dahulu:
    ```bash
@@ -33,9 +90,9 @@ WhatsApp Gateway + Sistem manajemen antrian, penjadwalan cerdas, dan *anti-ban e
    ```bash
    cargo run --release
    ```
-3. Buka dashboard di `http://localhost:16969`, ikuti **First-Time Setup Wizard**, lalu tautkan nomor WhatsApp menggunakan **QR Code** atau **Pairing Code 8 karakter** di tab **Perangkat WA**. Dokumentasi lengkap REST API & contoh verifikasi Webhook tersedia langsung di menu **Dokumentasi API** pada Web UI.
+3. Buka `http://localhost:16969` untuk menjalankan **First-Time Setup Wizard**.
 
-## Cross-Build Linux x86_64 (amd64) & ARM64 (aarch64)
+### Cross-Build Linux x86_64 (`amd64`) & ARM64 (`aarch64`)
 
 Gunakan skrip [build.sh](build.sh) untuk mem-build aset Web UI sekaligus mengompilasi binary statis (`musl`) untuk `amd64` dan `arm64`:
 
@@ -48,29 +105,39 @@ Gunakan skrip [build.sh](build.sh) untuk mem-build aset Web UI sekaligus mengomp
 ./build.sh --target arm64 --libc gnu   # Target tertentu / glibc
 ```
 
-### Instalasi Cepat & Update Otomatis (`curl` + `apt-get`)
+### Instalasi Manual Paket `.deb` & Struktur `systemd`
 
-Untuk Ubuntu / Debian (`amd64` dan `arm64`), Anda dapat memasang `al-blaster` sebagai service `systemd` cukup dengan satu baris perintah:
+Paket `.deb` (`dist/al-blaster_<versi>_amd64.deb` dan `dist/al-blaster_<versi>_arm64.deb`) menginstal aplikasi ke `/etc/al-blaster` dan mendaftarkan `al-blaster.service`:
 
-```bash
-curl -fsSL https://kucingcoder.github.io/al-blaster-gowa/install.sh | sudo sh
-```
+- **Binary:** `/etc/al-blaster/al-blaster` (symlink `/usr/bin/al-blaster`)
+- **Konfigurasi:** `/etc/al-blaster/.env` (`conffile`, terjaga saat upgrade) & `/etc/al-blaster/.env.example`
+- **Database SQLite:** `/etc/al-blaster/al-blaster.db`
+- **Session WhatsApp:** `/etc/al-blaster/sessions/`
+- **Unit systemd:** `/usr/lib/systemd/system/al-blaster.service`
 
-Skrip [install.sh](install.sh) akan menambahkan kunci GPG resmi ke `/etc/apt/keyrings/al-blaster.gpg`, mendaftarkan APT repository di `/etc/apt/sources.list.d/al-blaster.list`, lalu menginstall `al-blaster`.
-
-#### Update ke Versi Baru
-
-Setelah terpasang lewat skrip di atas, proses pembaruan cukup menjalankan:
+#### Install / Update Manual dari File `.deb`
 
 ```bash
-sudo apt-get update && sudo apt-get upgrade
+# Install baru (pilih amd64 atau arm64)
+sudo apt install ./dist/al-blaster_0.1.0_amd64.deb
+
+# Update manual (disarankan backup database terlebih dahulu)
+sudo cp /etc/al-blaster/al-blaster.db /etc/al-blaster/al-blaster.db.bak
+sudo apt install ./dist/al-blaster_0.2.0_amd64.deb
+
+# Jika build ulang di versi yang sama (mis. tetap 0.1.0), gunakan --reinstall:
+sudo apt install --reinstall ./dist/al-blaster_0.1.0_amd64.deb
 ```
 
-Konfigurasi `/etc/al-blaster/.env` (`conffiles`) dan database `/etc/al-blaster/al-blaster.db` otomatis dipertahankan, lalu service `al-blaster.service` di-restart secara otomatis.
+Saat proses upgrade `.deb`:
+- `/etc/al-blaster/.env` tidak ditimpa secara diam-diam (jika muncul prompt `conffile`, pilih pertahankan versi lokal).
+- Database `/etc/al-blaster/al-blaster.db` tetap aman dan migrasi skema baru otomatis dijalankan saat startup.
+- `al-blaster.service` otomatis di-reload dan di-restart oleh skrip `postinst`.
+- Jika sebelumnya menjalankan binary manual di `/etc/al-blaster` tanpa `.deb`, hentikan proses lama terlebih dahulu sebelum install `.deb` agar hak akses folder dan database otomatis disesuaikan ke user sistem `al-blaster`.
 
-#### Setup Awal Publish APT di GitHub (Sekali Saja bagi Maintainer)
+### Setup Awal Publish APT di GitHub (Sekali Saja bagi Maintainer)
 
-Workflow [.github/workflows/release-apt.yml](.github/workflows/release-apt.yml) otomatis mem-build paket `.deb`, menandatangani repository APT, dan mem-publish ke GitHub Pages:
+Skrip [install.sh](install.sh) memasang GPG key ke `/etc/apt/keyrings/al-blaster.gpg` dan mendaftarkan repository di `/etc/apt/sources.list.d/al-blaster.list`. Repository APT tersebut dipublikasikan otomatis ke GitHub Pages oleh workflow [.github/workflows/release-apt.yml](.github/workflows/release-apt.yml):
 
 1. Aktifkan **GitHub Pages** pada repository ini (*Settings -> Pages -> Build and deployment -> Source: **GitHub Actions***).
 2. Buat pasangan GPG key khusus penandatanganan APT secara lokal lalu export private key-nya menjadi base64:
@@ -82,74 +149,9 @@ Workflow [.github/workflows/release-apt.yml](.github/workflows/release-apt.yml) 
 3. Simpan hasil export ke *Settings -> Secrets and variables -> Actions*:
    - `APT_GPG_PRIVATE_KEY`: isi string base64 (atau ASCII-armored private key) dari langkah 2.
    - `APT_GPG_PASSPHRASE` *(opsional)*: isi passphrase jika kunci GPG memakai passphrase.
-4. Untuk merilis versi pertama (`0.1.0`), jalankan workflow **Release & Publish APT Repository** lewat tab **Actions -> Run workflow**. Untuk rilis selanjutnya, naikkan `version` di `Cargo.toml` lalu push tag baru (mis. `git tag v0.1.1 && git push origin v0.1.1`).
+4. Untuk rilis pertama (`0.1.0`), jalankan workflow **Release & Publish APT Repository** lewat tab **Actions -> Run workflow**. Untuk rilis selanjutnya, naikkan `version` di [Cargo.toml](Cargo.toml) lalu push tag baru (mis. `git tag v0.1.1 && git push origin v0.1.1`).
 
----
-
-### Instalasi Manual Paket `.deb` & Daemon (`systemd`)
-
-Paket `.deb` (`dist/al-blaster_<versi>_amd64.deb` dan `dist/al-blaster_<versi>_arm64.deb`) menginstal aplikasi ke `/etc/al-blaster` dan otomatis mendaftarkan service `al-blaster.service`:
-
-- Binary: `/etc/al-blaster/al-blaster` (symlink `/usr/bin/al-blaster`)
-- Konfigurasi: `/etc/al-blaster/.env` (tercatat sebagai `conffile`, terjaga saat upgrade) & `/etc/al-blaster/.env.example`
-- Database SQLite: `/etc/al-blaster/al-blaster.db`
-- Session WhatsApp: `/etc/al-blaster/sessions/`
-- Unit systemd: `/usr/lib/systemd/system/al-blaster.service`
-
-#### 1. Instalasi Baru
-
-```bash
-# Pilih sesuai arsitektur server (amd64 untuk x86_64, arm64 untuk ARM64)
-sudo apt install ./dist/al-blaster_0.1.0_amd64.deb
-
-# Cek status daemon dan log
-sudo systemctl status al-blaster
-sudo journalctl -u al-blaster -f
-```
-
-Setelah aktif, buka `http://<IP-SERVER>:16969` di browser dan selesaikan **Setup Wizard** awal langsung dari website (tanpa perlu mengedit `/etc/al-blaster/.env`).
-
-#### 2. Update / Upgrade yang Sudah Terinstall
-
-Jika di server Anda menjalankan build dari repo ini, tarik perubahan terbaru lalu build ulang paket `.deb` (`./build.sh --deb`), kemudian install ke server:
-
-```bash
-# Backup database sebelum update (opsional, disarankan)
-sudo cp /etc/al-blaster/al-blaster.db /etc/al-blaster/al-blaster.db.bak
-
-# Jika versi di Cargo.toml naik (mis. 0.1.0 -> 0.2.0):
-sudo apt install ./dist/al-blaster_0.2.0_amd64.deb
-
-# Jika build ulang menggunakan versi yang sama (mis. tetap 0.1.0), tambahkan --reinstall:
-sudo apt install --reinstall ./dist/al-blaster_0.1.0_amd64.deb
-# (atau langsung dengan dpkg: sudo dpkg -i ./dist/al-blaster_0.1.0_amd64.deb)
-```
-
-Yang terjadi saat proses update `.deb`:
-- `/etc/al-blaster/.env` **tidak ditimpa secara diam-diam** (jika muncul prompt `conffile`, pilih mempertahankan versi lokal Anda agar konfigurasi tetap utuh).
-- Database `/etc/al-blaster/al-blaster.db` beserta antrian, campaign, perangkat, dan pengaturan tetap aman; migrasi skema baru otomatis dijalankan saat startup.
-- Service `al-blaster.service` otomatis di-reload dan di-restart oleh skrip `postinst`.
-
-Verifikasi setelah update:
-
-```bash
-sudo systemctl status al-blaster
-sudo journalctl -u al-blaster -n 50 --no-pager
-```
-
-*(Jika sebelumnya Anda menjalankan binary manual di `/etc/al-blaster` tanpa `.deb`, hentikan proses lama terlebih dahulu, lalu jalankan perintah instalasi `.deb` di atas—hak akses folder `/etc/al-blaster` dan database akan otomatis disesuaikan ke user sistem `al-blaster`.)*
-
-#### 3. Hapus Instalasi
-
-```bash
-# Hapus aplikasi & nonaktifkan daemon, tetapi simpan .env dan database al-blaster.db
-sudo apt remove al-blaster
-
-# Hapus total beserta .env, database, dan user sistem al-blaster
-sudo apt purge al-blaster
-```
-
-## Ringkasan Endpoint API
+### Ringkasan Endpoint API
 
 | Method | Endpoint | Keterangan |
 | :--- | :--- | :--- |
