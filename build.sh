@@ -143,11 +143,16 @@ ensure_host_zigbuild() {
   fi
 
   if ! command -v cargo-zigbuild >/dev/null 2>&1; then
-    echo "==> Mengunduh cargo-zigbuild v${ZIGBUILD_VERSION} ke ${bin_dir}..."
     local zb_triple="${zig_arch}-unknown-linux-musl"
-    curl -fsSL "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/cargo-zigbuild-${zb_triple}.tar.xz" \
-      | tar -xJ -C "${bin_dir}"
-    chmod +x "${bin_dir}/cargo-zigbuild"
+    local zb_dir="${TOOLS_DIR}/cargo-zigbuild-${zb_triple}"
+    if [[ ! -x "${zb_dir}/cargo-zigbuild" ]]; then
+      echo "==> Mengunduh cargo-zigbuild v${ZIGBUILD_VERSION} ke ${zb_dir}..."
+      mkdir -p "$zb_dir"
+      curl -fsSL "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/cargo-zigbuild-${zb_triple}.tar.xz" \
+        | tar -xJ --strip-components=1 -C "$zb_dir"
+    fi
+    chmod +x "${zb_dir}/cargo-zigbuild"
+    ln -sf "${zb_dir}/cargo-zigbuild" "${bin_dir}/cargo-zigbuild"
   fi
 }
 

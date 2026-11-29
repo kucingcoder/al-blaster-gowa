@@ -31,6 +31,16 @@ Sistem manajemen antrian, penjadwalan cerdas, dan *anti-ban engine* WhatsApp ber
    ```
 4. Buka dashboard di `http://localhost:8080`, masuk ke tab **Pengaturan & API**, isi URL GoWA Anda (mis. `http://localhost:3000`), klik **Test Koneksi**, lalu sinkronkan perangkat di tab **Perangkat GoWA**.
 
+## Cross-Build Linux x86_64 (amd64) & ARM64 (aarch64)
+
+Gunakan skrip [build.sh](build.sh) untuk mem-build aset Web UI sekaligus mengompilasi binary statis (`musl`) untuk `amd64` dan `arm64`:
+
+```bash
+./build.sh              # Build x86_64 & arm64 (output di dist/)
+./build.sh --archive    # Sekalian buat arsip .tar.gz + SHA256SUMS
+./build.sh --target arm64 --libc gnu   # Target tertentu / glibc
+```
+
 ## Ringkasan Endpoint API
 
 | Method | Endpoint | Keterangan |
