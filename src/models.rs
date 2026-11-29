@@ -141,6 +141,7 @@ pub struct Device {
     pub consecutive_errors: i64,
     pub last_sent_at: Option<String>,
     pub cooldown_until: Option<String>,
+    pub cooldown_reason: String,
     pub timelock_until: Option<String>,
     pub last_error: Option<String>,
     pub created_at: String,
@@ -167,6 +168,7 @@ pub struct Campaign {
     pub media_url: String,
     pub priority: i64,
     pub requested_device_id: Option<String>,
+    pub auto_failover: bool,
     pub status: String,
     pub total_count: i64,
     pub sent_count: i64,
@@ -194,7 +196,10 @@ pub struct CreateCampaignRequest {
     pub media_url: String,
     #[serde(default)]
     pub priority: i64,
+    #[serde(alias = "device_id", alias = "sender", alias = "sender_phone")]
     pub requested_device_id: Option<String>,
+    #[serde(default)]
+    pub auto_failover: bool,
     pub scheduled_at: Option<String>,
     pub recipients: Vec<CampaignRecipientInput>,
 }
@@ -216,6 +221,7 @@ pub struct Message {
     pub priority: i64,
     pub bypass_active_hours: bool,
     pub requested_device_id: Option<String>,
+    pub auto_failover: bool,
     pub device_id_used: Option<String>,
     pub status: String,
     pub attempts: i64,
@@ -244,7 +250,10 @@ pub struct EnqueueMessageRequest {
     pub priority: i64,
     #[serde(default)]
     pub bypass_active_hours: bool,
+    #[serde(alias = "requested_device_id", alias = "sender", alias = "sender_phone")]
     pub device_id: Option<String>,
+    #[serde(default)]
+    pub auto_failover: bool,
     pub scheduled_at: Option<String>,
     pub idempotency_key: Option<String>,
 }
@@ -259,7 +268,10 @@ pub struct BulkEnqueueRequest {
     pub media_url: String,
     #[serde(default)]
     pub priority: i64,
+    #[serde(alias = "requested_device_id", alias = "sender", alias = "sender_phone")]
     pub device_id: Option<String>,
+    #[serde(default)]
+    pub auto_failover: bool,
     pub scheduled_at: Option<String>,
     pub recipients: Vec<CampaignRecipientInput>,
 }

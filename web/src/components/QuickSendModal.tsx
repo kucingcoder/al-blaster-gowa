@@ -31,6 +31,7 @@ export function QuickSendModal({
   const [priority, setPriority] = useState(0);
   const [bypassHours, setBypassHours] = useState(false);
   const [deviceId, setDeviceId] = useState('');
+  const [autoFailover, setAutoFailover] = useState(false);
   const [scheduledLocal, setScheduledLocal] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -89,6 +90,7 @@ export function QuickSendModal({
         priority,
         bypass_active_hours: bypassHours,
         device_id: deviceId || undefined,
+        auto_failover: autoFailover,
         scheduled_at,
       });
       notify('success', 'Pesan masuk antrian', `Tujuan ${phone.trim()} siap diproses worker.`);
@@ -255,17 +257,17 @@ export function QuickSendModal({
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="qs-device">Perangkat GoWA</label>
+              <label htmlFor="qs-device">Perangkat / Nomor Pengirim</label>
               <select
                 id="qs-device"
                 name="device_id"
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
               >
-                <option value="">Otomatis (Load balance perangkat sehat)</option>
+                <option value="">Default Sistem (Nomor/Akun Default)</option>
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.label || d.id} ({d.gowa_state})
+                    {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
                   </option>
                 ))}
               </select>
@@ -281,6 +283,18 @@ export function QuickSendModal({
                 onChange={(e) => setScheduledLocal(e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="checkbox-row">
+            <input
+              id="qs-failover"
+              type="checkbox"
+              checked={autoFailover}
+              onChange={(e) => setAutoFailover(e.target.checked)}
+            />
+            <label htmlFor="qs-failover">
+              Ganti nomor otomatis jika perangkat utama bermasalah (terputus, timelock, error, atau kuota habis)
+            </label>
           </div>
 
           <div className="checkbox-row">

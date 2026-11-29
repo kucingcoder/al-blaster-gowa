@@ -1,0 +1,38 @@
+#!/bin/sh
+set -e
+
+APP_DIR="/etc/al-blaster"
+APP_USER="al-blaster"
+APP_GROUP="al-blaster"
+SERVICE_NAME="al-blaster.service"
+
+case "$1" in
+    remove)
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
+            if [ -d /run/systemd/system ]; then
+                systemctl daemon-reload >/dev/null 2>&1 || true
+            fi
+        fi
+        ;;
+    purge)
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
+            if [ -d /run/systemd/system ]; then
+                systemctl daemon-reload >/dev/null 2>&1 || true
+            fi
+        fi
+
+        rm -f "$APP_DIR/al-blaster.db" "$APP_DIR/al-blaster.db-wal" "$APP_DIR/al-blaster.db-shm"
+        rmdir "$APP_DIR" >/dev/null 2>&1 || true
+
+        if getent passwd "$APP_USER" >/dev/null 2>&1; then
+            userdel "$APP_USER" >/dev/null 2>&1 || true
+        fi
+        if getent group "$APP_GROUP" >/dev/null 2>&1; then
+            groupdel "$APP_GROUP" >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0

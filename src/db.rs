@@ -110,11 +110,84 @@ pub async fn insert_activity_log(
 
 pub async fn list_devices(pool: &SqlitePool) -> AppResult<Vec<Device>> {
     let rows = sqlx::query_as::<_, Device>(
-        "SELECT * FROM devices ORDER BY enabled DESC, sent_today ASC, created_at ASC",
+        "SELECT * FROM devices ORDER BY enabled DESC, created_at ASC, id ASC",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// Normalize a phone/JID/device identifier string into canonical digit sequence for phone matching.
+pub fn canonical_phone_digits(raw: &str, default_country_code: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let before_at = trimmed.split('@').next().unwrap_or(trimmed);
+    let before_colon = before_at.split(':').next().unwrap_or(before_at);
+    let digits: String = before_colon.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 7 || digits.len() > 16 {
+        return None;
+    }
+
+    let cc: String = default_country_code
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+
+    if let Some(rest) = digits.strip_prefix('0')
+        && !cc.is_empty()
+    {
+        return Some(format!("{cc}{rest}"));
+    }
+
+    Some(digits)
+}
+
+/// Match a device against its GoWA device ID, JID, or WhatsApp phone number.
+pub fn device_matches_spec(dev: &Device, spec: &str, default_country_code: &str) -> bool {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return false;
+    }
+
+    if dev.id == spec {
+        return true;
+    }
+
+    if !dev.jid.is_empty() && dev.jid.eq_ignore_ascii_case(spec) {
+        return true;
+    }
+
+    let Some(spec_phone) = canonical_phone_digits(spec, default_country_code) else {
+        return false;
+    };
+
+    if canonical_phone_digits(&dev.phone_number, default_country_code).as_deref()
+        == Some(spec_phone.as_str())
+    {
+        return true;
+    }
+
+    canonical_phone_digits(&dev.jid, default_country_code).as_deref() == Some(spec_phone.as_str())
+}
+
+/// Find the first device matching a GoWA device ID, JID, or WhatsApp phone number.
+pub fn find_device_by_spec<'a>(
+    devices: &'a [Device],
+    spec: &str,
+    default_country_code: &str,
+) -> Option<&'a Device> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+
+    devices
+        .iter()
+        .find(|d| d.id == spec)
+        .or_else(|| devices.iter().find(|d| device_matches_spec(d, spec, default_country_code)))
 }
 
 pub async fn get_campaign(pool: &SqlitePool, id: &str) -> AppResult<Option<Campaign>> {

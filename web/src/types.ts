@@ -69,6 +69,7 @@ export interface Device {
   consecutive_errors: number;
   last_sent_at: string | null;
   cooldown_until: string | null;
+  cooldown_reason: string;
   timelock_until: string | null;
   last_error: string | null;
   created_at: string;
@@ -98,6 +99,7 @@ export interface Campaign {
   media_url: string;
   priority: number;
   requested_device_id: string | null;
+  auto_failover: boolean;
   status: 'running' | 'paused' | 'completed' | 'cancelled';
   total_count: number;
   sent_count: number;
@@ -123,6 +125,7 @@ export interface Message {
   priority: number;
   bypass_active_hours: boolean;
   requested_device_id: string | null;
+  auto_failover: boolean;
   device_id_used: string | null;
   status: 'queued' | 'processing' | 'sent' | 'failed' | 'cancelled' | 'skipped';
   attempts: number;

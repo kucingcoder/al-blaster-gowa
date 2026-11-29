@@ -21,7 +21,7 @@ impl AppConfig {
         let port = env::var("PORT")
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
-            .unwrap_or(8080);
+            .unwrap_or(16969);
         let database_url =
             env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://al-blaster.db?mode=rwc".to_string());
 

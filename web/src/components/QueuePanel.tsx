@@ -321,7 +321,8 @@ export function QueuePanel({
                     </td>
                     <td>{priorityLabel(m.priority)}</td>
                     <td className="mono single-line">
-                      {m.device_id_used || m.requested_device_id || 'Auto'}
+                      {m.device_id_used || m.requested_device_id || 'Default'}
+                      {m.auto_failover ? ' ↻' : ''}
                     </td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                       {formatTimestamp(m.sent_at || m.scheduled_at || m.created_at)}

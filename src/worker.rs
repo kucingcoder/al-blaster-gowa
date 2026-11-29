@@ -316,14 +316,30 @@ async fn dispatch_iteration(
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Some((msg, device)) = pick_message_and_device(&hour_eligible, &devices, &settings, now) {
+    if let Some((msg, device, failover_from)) =
+        pick_message_and_device(&hour_eligible, &devices, &settings, now)
+    {
+        if let Some(reason) = failover_from {
+            state
+                .log_activity(
+                    "warn",
+                    "antiban",
+                    Some(&device.id),
+                    &format!(
+                        "Auto-failover pesan #{} dialihkan ke {} karena {}",
+                        msg.id, device.label, reason
+                    ),
+                    None,
+                )
+                .await;
+        }
         process_selected_job(state, &settings, msg, device, rng).await?;
         return Ok(());
     }
 
     // No healthy/unthrottled device available right now; describe why and sleep briefly.
     let (wait_state, detail, next_at, sleep_secs) =
-        diagnose_device_wait(&devices, &settings, now);
+        diagnose_device_wait(&hour_eligible, &devices, &settings, now);
     state
         .set_worker_snapshot(WorkerSnapshot {
             state: wait_state,
@@ -389,35 +405,181 @@ fn is_device_available(dev: &Device, settings: &Settings, now: DateTime<Utc>) ->
     true
 }
 
+fn sort_devices_deterministically(devices: &[Device]) -> Vec<&Device> {
+    let mut ordered: Vec<&Device> = devices.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    ordered
+}
+
+fn find_device_in_ordered<'a>(
+    ordered_devices: &[&'a Device],
+    spec: &str,
+    default_country_code: &str,
+) -> Option<&'a Device> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+
+    ordered_devices
+        .iter()
+        .copied()
+        .find(|d| d.id == spec)
+        .or_else(|| {
+            ordered_devices
+                .iter()
+                .copied()
+                .find(|d| db::device_matches_spec(d, spec, default_country_code))
+        })
+}
+
+fn is_error_cooldown_active(dev: &Device, settings: &Settings, now: DateTime<Utc>) -> bool {
+    let in_cooldown = dev
+        .cooldown_until
+        .as_deref()
+        .and_then(parse_utc)
+        .is_some_and(|dt| dt > now);
+    if !in_cooldown {
+        return false;
+    }
+    if dev.cooldown_reason == "error" {
+        return true;
+    }
+    dev.cooldown_reason.is_empty()
+        && settings.auto_pause_error_threshold > 0
+        && dev.consecutive_errors >= settings.auto_pause_error_threshold
+}
+
+fn device_issue_reason(
+    dev: &Device,
+    settings: &Settings,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    if !dev.enabled {
+        return Some("dinonaktifkan");
+    }
+    if dev.gowa_state == "disconnected" {
+        return Some("terputus/logout di GoWA");
+    }
+    if dev
+        .timelock_until
+        .as_deref()
+        .and_then(parse_utc)
+        .is_some_and(|dt| dt > now)
+    {
+        return Some("terkena timelock/rate-limit");
+    }
+    if is_error_cooldown_active(dev, settings, now) {
+        return Some("auto-cooldown akibat error beruntun");
+    }
+    let cap = dev
+        .daily_limit_override
+        .unwrap_or(settings.daily_limit_per_device);
+    if cap > 0 && dev.sent_today >= cap {
+        return Some("kuota harian habis");
+    }
+    None
+}
+
+fn resolve_primary_device<'a>(
+    msg: &Message,
+    ordered_devices: &[&'a Device],
+    settings: &Settings,
+) -> Option<&'a Device> {
+    if let Some(ref req_spec) = msg.requested_device_id {
+        let trimmed = req_spec.trim();
+        if !trimmed.is_empty() {
+            return find_device_in_ordered(
+                ordered_devices,
+                trimmed,
+                &settings.default_country_code,
+            );
+        }
+    }
+
+    let default_spec = settings.gowa_default_device_id.trim();
+    if !default_spec.is_empty() {
+        return find_device_in_ordered(
+            ordered_devices,
+            default_spec,
+            &settings.default_country_code,
+        );
+    }
+
+    ordered_devices.iter().copied().find(|d| d.enabled)
+}
+
 fn pick_message_and_device(
     messages: &[Message],
     devices: &[Device],
     settings: &Settings,
     now: DateTime<Utc>,
-) -> Option<(Message, Device)> {
-    let mut ready_devices: Vec<&Device> = devices
-        .iter()
-        .filter(|d| is_device_available(d, settings, now))
-        .collect();
-
-    // Load-balance across healthy devices by fewest sent today, then oldest last_sent_at.
-    ready_devices.sort_by(|a, b| {
-        a.sent_today
-            .cmp(&b.sent_today)
-            .then_with(|| a.last_sent_at.cmp(&b.last_sent_at))
-    });
-
-    if ready_devices.is_empty() {
+) -> Option<(Message, Device, Option<String>)> {
+    let ordered = sort_devices_deterministically(devices);
+    if ordered.is_empty() {
         return None;
     }
 
     for msg in messages {
-        if let Some(ref req_id) = msg.requested_device_id {
-            if let Some(dev) = ready_devices.iter().find(|d| &d.id == req_id) {
-                return Some((msg.clone(), (*dev).clone()));
+        let primary = resolve_primary_device(msg, &ordered, settings);
+
+        if let Some(primary_dev) = primary {
+            if is_device_available(primary_dev, settings, now) {
+                return Some((msg.clone(), primary_dev.clone(), None));
             }
-        } else if let Some(dev) = ready_devices.first() {
-            return Some((msg.clone(), (*dev).clone()));
+
+            if !msg.auto_failover {
+                continue;
+            }
+
+            let Some(issue) = device_issue_reason(primary_dev, settings, now) else {
+                // Only normal anti-ban batch cooldown is active; wait for primary device.
+                continue;
+            };
+
+            if let Some(fallback_dev) = ordered
+                .iter()
+                .copied()
+                .find(|d| d.id != primary_dev.id && is_device_available(d, settings, now))
+            {
+                let label = if primary_dev.label.is_empty() {
+                    &primary_dev.id
+                } else {
+                    &primary_dev.label
+                };
+                return Some((
+                    msg.clone(),
+                    fallback_dev.clone(),
+                    Some(format!("{label} {issue}")),
+                ));
+            }
+        } else if msg.auto_failover {
+            let explicit_target = msg
+                .requested_device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let s = settings.gowa_default_device_id.trim();
+                    if s.is_empty() { None } else { Some(s) }
+                });
+
+            if let Some(target_spec) = explicit_target
+                && let Some(fallback_dev) = ordered
+                    .iter()
+                    .copied()
+                    .find(|d| is_device_available(d, settings, now))
+            {
+                return Some((
+                    msg.clone(),
+                    fallback_dev.clone(),
+                    Some(format!("perangkat '{target_spec}' tidak ditemukan")),
+                ));
+            }
         }
     }
 
@@ -425,10 +587,110 @@ fn pick_message_and_device(
 }
 
 fn diagnose_device_wait(
+    messages: &[Message],
     devices: &[Device],
     settings: &Settings,
     now: DateTime<Utc>,
 ) -> (String, String, Option<String>, u64) {
+    let ordered = sort_devices_deterministically(devices);
+    if ordered.is_empty() {
+        return (
+            "no_healthy_device".to_string(),
+            "Belum ada perangkat GoWA yang aktif/tersinkron".to_string(),
+            None,
+            10,
+        );
+    }
+
+    if let Some(first_msg) = messages.first() {
+        if let Some(primary) = resolve_primary_device(first_msg, &ordered, settings) {
+            if !first_msg.auto_failover || device_issue_reason(primary, settings, now).is_none() {
+                if let Some(dt) = primary
+                    .cooldown_until
+                    .as_deref()
+                    .and_then(parse_utc)
+                    .filter(|dt| *dt > now)
+                {
+                    let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
+                    let kind = if is_error_cooldown_active(primary, settings, now) {
+                        "auto-cooldown error"
+                    } else {
+                        "jeda batch cooldown anti-ban"
+                    };
+                    return (
+                        "cooldown".to_string(),
+                        format!("Perangkat {} sedang dalam {}", primary.label, kind),
+                        Some(dt.to_rfc3339()),
+                        secs,
+                    );
+                }
+
+                if let Some(dt) = primary
+                    .timelock_until
+                    .as_deref()
+                    .and_then(parse_utc)
+                    .filter(|dt| *dt > now)
+                {
+                    let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
+                    return (
+                        "cooldown".to_string(),
+                        format!("Perangkat {} dalam jeda pengamanan timelock", primary.label),
+                        Some(dt.to_rfc3339()),
+                        secs,
+                    );
+                }
+
+                let cap = primary
+                    .daily_limit_override
+                    .unwrap_or(settings.daily_limit_per_device);
+                if cap > 0 && primary.sent_today >= cap {
+                    return (
+                        "daily_cap_reached".to_string(),
+                        format!("Batas kuota harian perangkat {} telah tercapai", primary.label),
+                        None,
+                        30,
+                    );
+                }
+
+                if !primary.enabled {
+                    return (
+                        "no_healthy_device".to_string(),
+                        format!("Perangkat tujuan {} sedang dinonaktifkan", primary.label),
+                        None,
+                        10,
+                    );
+                }
+
+                if primary.gowa_state == "disconnected" {
+                    return (
+                        "no_healthy_device".to_string(),
+                        format!("Perangkat {} sedang terputus di GoWA", primary.label),
+                        None,
+                        10,
+                    );
+                }
+            }
+        } else {
+            let missing_spec = first_msg
+                .requested_device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let s = settings.gowa_default_device_id.trim();
+                    if s.is_empty() { None } else { Some(s) }
+                });
+            if let Some(spec) = missing_spec {
+                return (
+                    "no_healthy_device".to_string(),
+                    format!("Perangkat target '{spec}' tidak ditemukan di GoWA"),
+                    None,
+                    10,
+                );
+            }
+        }
+    }
+
     let enabled: Vec<&Device> = devices.iter().filter(|d| d.enabled).collect();
     if enabled.is_empty() {
         return (
@@ -449,7 +711,7 @@ fn diagnose_device_wait(
         let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
         return (
             "cooldown".to_string(),
-            "Perangkat sedang dalam jeda batch cooldown anti-ban".to_string(),
+            "Perangkat sedang dalam jeda cooldown anti-ban".to_string(),
             Some(dt.to_rfc3339()),
             secs,
         );
@@ -713,7 +975,7 @@ async fn process_selected_job(
             let enter_cooldown =
                 settings.batch_size > 0 && next_batch_count >= settings.batch_size;
 
-            let (final_batch_count, cooldown_until_str) = if enter_cooldown {
+            let (final_batch_count, cooldown_until_str, cooldown_reason_str) = if enter_cooldown {
                 let cd_sec = compute_batch_cooldown_sec(
                     settings.batch_cooldown_min_sec,
                     settings.batch_cooldown_max_sec,
@@ -732,9 +994,9 @@ async fn process_selected_job(
                         None,
                     )
                     .await;
-                (0, Some(cd_at))
+                (0, Some(cd_at), "batch")
             } else {
-                (next_batch_count, None)
+                (next_batch_count, None, "")
             };
 
             sqlx::query(
@@ -745,7 +1007,8 @@ async fn process_selected_job(
                     consecutive_errors = 0,
                     gowa_state = CASE WHEN gowa_state = 'unknown' THEN 'logged_in' ELSE gowa_state END,
                     last_sent_at = ?,
-                    cooldown_until = COALESCE(?, cooldown_until),
+                    cooldown_until = ?,
+                    cooldown_reason = ?,
                     last_error = NULL,
                     updated_at = ?
                 WHERE id = ?
@@ -754,6 +1017,7 @@ async fn process_selected_job(
             .bind(final_batch_count)
             .bind(&done_str)
             .bind(&cooldown_until_str)
+            .bind(cooldown_reason_str)
             .bind(&done_str)
             .bind(&device.id)
             .execute(&state.pool)
@@ -813,7 +1077,8 @@ async fn handle_send_error(
             .await
             .map_err(|e| e.to_string())?;
 
-            let retry_at = (now + Duration::seconds(45)).to_rfc3339();
+            let retry_delay_sec = if msg.auto_failover { 1 } else { 45 };
+            let retry_at = (now + Duration::seconds(retry_delay_sec)).to_rfc3339();
             sqlx::query(
                 r#"
                 UPDATE messages
@@ -865,7 +1130,8 @@ async fn handle_send_error(
             .await
             .map_err(|e| e.to_string())?;
 
-            let retry_at = (now + Duration::seconds(15)).to_rfc3339();
+            let retry_delay_sec = if msg.auto_failover { 1 } else { 15 };
+            let retry_at = (now + Duration::seconds(retry_delay_sec)).to_rfc3339();
             sqlx::query(
                 r#"
                 UPDATE messages
@@ -963,10 +1229,10 @@ async fn handle_send_error(
             let new_err_count = device.consecutive_errors + 1;
             let should_cooldown = settings.auto_pause_error_threshold > 0
                 && new_err_count >= settings.auto_pause_error_threshold;
-            let cooldown_until = if should_cooldown {
-                Some((now + Duration::minutes(5)).to_rfc3339())
+            let (cooldown_until, cooldown_reason) = if should_cooldown {
+                (Some((now + Duration::minutes(5)).to_rfc3339()), Some("error"))
             } else {
-                None
+                (None, None)
             };
 
             sqlx::query(
@@ -974,6 +1240,7 @@ async fn handle_send_error(
                 UPDATE devices
                 SET consecutive_errors = ?,
                     cooldown_until = COALESCE(?, cooldown_until),
+                    cooldown_reason = COALESCE(?, cooldown_reason),
                     last_error = ?,
                     updated_at = ?
                 WHERE id = ?
@@ -981,6 +1248,7 @@ async fn handle_send_error(
             )
             .bind(new_err_count)
             .bind(&cooldown_until)
+            .bind(cooldown_reason)
             .bind(&err_msg)
             .bind(&now_str)
             .bind(&device.id)
@@ -1004,9 +1272,14 @@ async fn handle_send_error(
             }
 
             if current_attempts < msg.max_attempts {
-                let base_backoff = 20_i64 * (1_i64 << (current_attempts.min(5) as u32));
-                let jitter = rng.gen_range(2..=15);
-                let retry_at = (now + Duration::seconds(base_backoff + jitter)).to_rfc3339();
+                let wait_sec = if should_cooldown && msg.auto_failover {
+                    1
+                } else {
+                    let base_backoff = 20_i64 * (1_i64 << (current_attempts.min(5) as u32));
+                    let jitter = rng.gen_range(2..=15);
+                    base_backoff + jitter
+                };
+                let retry_at = (now + Duration::seconds(wait_sec)).to_rfc3339();
 
                 sqlx::query(
                     r#"
@@ -1033,7 +1306,7 @@ async fn handle_send_error(
                         Some(&device.id),
                         &format!(
                             "Pesan #{} gagal (percobaan {}/{}), retry dalam {} dtk",
-                            msg.id, current_attempts, msg.max_attempts, base_backoff + jitter
+                            msg.id, current_attempts, msg.max_attempts, wait_sec
                         ),
                         None,
                     )
@@ -1139,7 +1412,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatcher_delivers_and_load_balances_via_mock_gowa() {
+    async fn dispatcher_uses_pinned_default_without_switching_by_default() {
         let store = MockGowaStore::default();
         let mock_router = Router::new()
             .route("/devices", get(mock_devices))
@@ -1218,13 +1491,290 @@ mod tests {
 
         let recorded = store.sent.lock().await;
         assert_eq!(recorded.len(), 3);
-        assert!(recorded.iter().any(|(d, _, _)| d == "dev-a"));
-        assert!(recorded.iter().any(|(d, _, _)| d == "dev-b"));
+        assert!(recorded.iter().all(|(d, _, _)| d == "dev-a"));
         for (_, _, text) in recorded.iter() {
             assert!(text.starts_with("Halo ") || text.starts_with("Hai "));
             assert!(!text.contains('|'));
             assert!(!text.contains("{{"));
         }
+    }
+
+    #[tokio::test]
+    async fn dispatcher_fails_over_when_requested_on_device_disconnect() {
+        let store = MockGowaStore::default();
+        let mock_router = Router::new()
+            .route("/devices", get(mock_devices))
+            .route(
+                "/send/message",
+                post(
+                    |AxumState(store): AxumState<MockGowaStore>,
+                     headers: HeaderMap,
+                     axum::Json(payload): axum::Json<Value>| async move {
+                        let dev = headers
+                            .get("x-device-id")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("unknown")
+                            .to_string();
+                        if dev == "dev-a" {
+                            return (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "code": "DEVICE_DISCONNECTED",
+                                    "message": "device is not logged in"
+                                })),
+                            );
+                        }
+                        let phone = payload["phone"].as_str().unwrap_or("").to_string();
+                        let msg = payload["message"].as_str().unwrap_or("").to_string();
+                        let mut guard = store.sent.lock().await;
+                        let idx = guard.len() + 1;
+                        guard.push((dev, phone, msg));
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(json!({
+                                "code": "SUCCESS",
+                                "results": { "message_id": format!("GOWA-{idx}") }
+                            })),
+                        )
+                    },
+                ),
+            )
+            .with_state(store.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+
+        let cfg = AppConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            database_url: "sqlite::memory:".to_string(),
+            initial_api_key: String::new(),
+            initial_gowa_base_url: format!("http://{addr}"),
+            initial_gowa_username: String::new(),
+            initial_gowa_password: String::new(),
+            initial_gowa_default_device_id: "dev-a".to_string(),
+            initial_webhook_secret: String::new(),
+        };
+        let pool = db::init_pool(&cfg).await.unwrap();
+        sqlx::query(
+            "UPDATE settings SET delay_min_ms = 500, delay_max_ms = 500, active_hours_enabled = 0, simulate_typing = 0 WHERE id = 1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let state = AppState::new(pool.clone(), GowaClient::new());
+        sync_devices_from_gowa(&state).await.unwrap();
+
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            r#"
+            INSERT INTO messages (
+                uuid, recipient, raw_recipient, message_type, template_text,
+                variables_json, priority, requested_device_id, auto_failover,
+                status, max_attempts, created_at, updated_at
+            ) VALUES ('uuid-fo', '628123456789', '08123456789', 'text', 'Halo failover', '{}', 0, 'dev-a', 1, 'queued', 3, ?, ?)
+            "#,
+        )
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let handle = tokio::spawn(run_dispatcher(state.clone()));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+        loop {
+            let sent_count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE status = 'sent'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if sent_count == 1 {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("Dispatcher timed out before failing over to dev-b");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        handle.abort();
+
+        let recorded = store.sent.lock().await;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "dev-b");
+    }
+
+    #[test]
+    fn pick_device_respects_strict_pinning_and_opt_in_failover() {
+        let now = Utc::now();
+        let make_dev = |id: &str, phone: &str, created_at: &str| Device {
+            id: id.to_string(),
+            label: id.to_string(),
+            phone_number: phone.to_string(),
+            jid: format!("{phone}@s.whatsapp.net"),
+            omit_device_header: false,
+            enabled: true,
+            gowa_state: "logged_in".to_string(),
+            daily_limit_override: None,
+            sent_today: 0,
+            sent_today_date: "2026-11-29".to_string(),
+            batch_sent_count: 0,
+            consecutive_errors: 0,
+            last_sent_at: None,
+            cooldown_until: None,
+            cooldown_reason: String::new(),
+            timelock_until: None,
+            last_error: None,
+            created_at: created_at.to_string(),
+            updated_at: created_at.to_string(),
+        };
+
+        let mut settings = Settings {
+            id: 1,
+            gowa_base_url: String::new(),
+            gowa_username: String::new(),
+            gowa_password: String::new(),
+            gowa_default_device_id: "08222000111".to_string(),
+            api_key: String::new(),
+            webhook_secret: String::new(),
+            default_country_code: "62".to_string(),
+            queue_paused: false,
+            delay_min_ms: 4000,
+            delay_max_ms: 12000,
+            batch_size: 20,
+            batch_cooldown_min_sec: 90,
+            batch_cooldown_max_sec: 180,
+            daily_limit_per_device: 250,
+            active_hours_enabled: false,
+            active_hour_start: "08:00".to_string(),
+            active_hour_end: "21:00".to_string(),
+            timezone: "Asia/Jakarta".to_string(),
+            high_priority_bypass_hours: true,
+            simulate_typing: false,
+            check_number_before_send: false,
+            max_retries: 3,
+            auto_pause_error_threshold: 5,
+            updated_at: now.to_rfc3339(),
+        };
+
+        let make_msg = |req_dev: Option<&str>, auto_failover: bool| Message {
+            id: 1,
+            uuid: "u1".to_string(),
+            campaign_id: None,
+            idempotency_key: None,
+            recipient: "628999".to_string(),
+            raw_recipient: "08999".to_string(),
+            message_type: "text".to_string(),
+            template_text: "hi".to_string(),
+            variables_json: "{}".to_string(),
+            rendered_text: None,
+            media_url: String::new(),
+            priority: 0,
+            bypass_active_hours: false,
+            requested_device_id: req_dev.map(str::to_string),
+            auto_failover,
+            device_id_used: None,
+            status: "queued".to_string(),
+            attempts: 0,
+            max_attempts: 3,
+            scheduled_at: None,
+            next_retry_at: None,
+            gowa_message_id: None,
+            last_error: None,
+            created_at: now.to_rfc3339(),
+            updated_at: now.to_rfc3339(),
+            sent_at: None,
+        };
+
+        let dev_a = make_dev("dev-a", "628111000111", "2026-11-29T01:00:00Z");
+        let dev_b = make_dev("dev-b", "628222000111", "2026-11-29T02:00:00Z");
+
+        // 1. Default device matched by phone number (`08222000111` -> `dev-b`)
+        let picked = pick_message_and_device(
+            &[make_msg(None, false)],
+            &[dev_a.clone(), dev_b.clone()],
+            &settings,
+            now,
+        )
+        .unwrap();
+        assert_eq!(picked.1.id, "dev-b");
+        assert!(picked.2.is_none());
+
+        // 2. If `dev-b` enters normal batch cooldown, EVEN with `auto_failover = true` it waits for `dev-b`
+        let mut dev_b_batch = dev_b.clone();
+        dev_b_batch.cooldown_until = Some((now + Duration::minutes(2)).to_rfc3339());
+        dev_b_batch.cooldown_reason = "batch".to_string();
+        assert!(
+            pick_message_and_device(
+                &[make_msg(Some("628222000111"), true)],
+                &[dev_a.clone(), dev_b_batch],
+                &settings,
+                now,
+            )
+            .is_none()
+        );
+
+        // 3. If `dev-b` is disconnected: strict mode (`auto_failover = false`) waits; opt-in (`true`) switches to `dev-a`
+        let mut dev_b_down = dev_b.clone();
+        dev_b_down.gowa_state = "disconnected".to_string();
+        assert!(
+            pick_message_and_device(
+                &[make_msg(None, false)],
+                &[dev_a.clone(), dev_b_down.clone()],
+                &settings,
+                now,
+            )
+            .is_none()
+        );
+        let failover_pick = pick_message_and_device(
+            &[make_msg(None, true)],
+            &[dev_a.clone(), dev_b_down],
+            &settings,
+            now,
+        )
+        .unwrap();
+        assert_eq!(failover_pick.1.id, "dev-a");
+        assert!(failover_pick.2.is_some());
+
+        // 4. Error cooldown triggers failover when `auto_failover = true`
+        let mut dev_b_err = dev_b.clone();
+        dev_b_err.cooldown_until = Some((now + Duration::minutes(5)).to_rfc3339());
+        dev_b_err.cooldown_reason = "error".to_string();
+        dev_b_err.consecutive_errors = 5;
+        let err_pick = pick_message_and_device(
+            &[make_msg(Some("dev-b"), true)],
+            &[dev_a.clone(), dev_b_err],
+            &settings,
+            now,
+        )
+        .unwrap();
+        assert_eq!(err_pick.1.id, "dev-a");
+
+        // 5. Daily cap triggers failover when `auto_failover = true`, stays pinned when `false`
+        settings.gowa_default_device_id = String::new();
+        let mut dev_a_capped = dev_a.clone();
+        dev_a_capped.sent_today = 250;
+        assert!(
+            pick_message_and_device(
+                &[make_msg(None, false)],
+                &[dev_a_capped.clone(), dev_b.clone()],
+                &settings,
+                now,
+            )
+            .is_none()
+        );
+        let cap_pick = pick_message_and_device(
+            &[make_msg(None, true)],
+            &[dev_a_capped, dev_b],
+            &settings,
+            now,
+        )
+        .unwrap();
+        assert_eq!(cap_pick.1.id, "dev-b");
     }
 
     #[tokio::test]

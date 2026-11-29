@@ -86,7 +86,10 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
             </div>
             <div>
               <strong>Perangkat</strong>
-              <div className="mono">{message.device_id_used || message.requested_device_id || 'Auto'}</div>
+              <div className="mono">
+                {message.device_id_used || message.requested_device_id || 'Default'}
+                {message.auto_failover ? ' (Failover otomatis aktif)' : ' (Tetap di nomor ini)'}
+              </div>
             </div>
             <div>
               <strong>GoWA Message ID</strong>

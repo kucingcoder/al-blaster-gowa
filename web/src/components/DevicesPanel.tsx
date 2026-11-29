@@ -57,7 +57,7 @@ export function DevicesPanel({
           <div>
             <h2 className="card-title">Perangkat Kurir GoWA</h2>
             <p className="card-subtitle">
-              al-blaster mendistribusikan pengiriman secara otomatis ke seluruh perangkat aktif yang sehat dan belum mencapai batas kuota harian.
+              Pengiriman memakai nomor/perangkat yang ditentukan (atau perangkat default/aktif pertama), dan hanya beralih ke nomor lain jika request mengaktifkan auto-failover saat terjadi kendala.
             </p>
           </div>
           <button

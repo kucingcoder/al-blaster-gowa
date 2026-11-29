@@ -1,0 +1,21 @@
+[Unit]
+Description=al-blaster WhatsApp Queue, Anti-Ban Scheduler & Blaster
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=al-blaster
+Group=al-blaster
+WorkingDirectory=/etc/al-blaster
+EnvironmentFile=-/etc/al-blaster/.env
+ExecStart=/etc/al-blaster/al-blaster
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=al-blaster
+
+[Install]
+WantedBy=multi-user.target

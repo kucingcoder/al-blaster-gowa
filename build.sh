@@ -14,7 +14,9 @@ TARGET_SEL="all"      # all | amd64 | arm64
 LIBC_MODE="musl"      # musl (static binary, recommended) | gnu
 BUILD_MODE="auto"     # auto | host | docker
 SKIP_WEB="0"
+SKIP_RUST="0"
 MAKE_ARCHIVE="0"
+MAKE_DEB="0"
 
 usage() {
   cat <<'EOF'
@@ -28,11 +30,15 @@ Options:
   --mode <auto|host|docker>    Cara build: host zigbuild (auto-bootstrap di ~/.cache) atau docker (default: auto)
   --skip-web                   Lewati build frontend web/dist (gunakan hasil build terakhir)
   --archive                    Buat arsip .tar.gz siap deploy di dist/
+  --deb                        Buat paket .deb (instalasi di /etc/al-blaster + systemd daemon) di dist/
+  --deb-only                   Kemas ulang binary yang sudah ada di dist/ menjadi .deb tanpa compile ulang
   -h, --help                   Tampilkan bantuan ini
 
 Output:
-  dist/al-blaster-linux-amd64  (x86_64)
-  dist/al-blaster-linux-arm64  (arm64 / aarch64)
+  dist/al-blaster-linux-amd64          (x86_64)
+  dist/al-blaster-linux-arm64          (arm64 / aarch64)
+  dist/al-blaster_<ver>_amd64.deb      (jika --deb / --deb-only)
+  dist/al-blaster_<ver>_arm64.deb      (jika --deb / --deb-only)
   dist/SHA256SUMS
 EOF
 }
@@ -57,6 +63,16 @@ while [[ $# -gt 0 ]]; do
       ;;
     --archive)
       MAKE_ARCHIVE="1"
+      shift
+      ;;
+    --deb)
+      MAKE_DEB="1"
+      shift
+      ;;
+    --deb-only)
+      MAKE_DEB="1"
+      SKIP_WEB="1"
+      SKIP_RUST="1"
       shift
       ;;
     -h|--help)
@@ -96,7 +112,16 @@ case "$LIBC_MODE" in
 esac
 
 if [[ "$BUILD_MODE" == "auto" ]]; then
-  if command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
+  if [[ "$SKIP_RUST" == "1" ]]; then
+    if command -v dpkg-deb >/dev/null 2>&1; then
+      BUILD_MODE="host"
+    elif command -v docker >/dev/null 2>&1; then
+      BUILD_MODE="docker"
+    else
+      echo "Error: Tidak ditemukan dpkg-deb maupun Docker." >&2
+      exit 1
+    fi
+  elif command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
     BUILD_MODE="host"
   elif command -v docker >/dev/null 2>&1; then
     BUILD_MODE="docker"
@@ -104,6 +129,11 @@ if [[ "$BUILD_MODE" == "auto" ]]; then
     echo "Error: Tidak ditemukan Rust toolchain (cargo/rustup) maupun Docker." >&2
     exit 1
   fi
+fi
+
+if [[ "$MAKE_DEB" == "1" && "$BUILD_MODE" == "host" ]] && ! command -v dpkg-deb >/dev/null 2>&1; then
+  echo "Error: dpkg-deb tidak ditemukan di host. Instal paket 'dpkg' atau gunakan '--mode docker'." >&2
+  exit 1
 fi
 
 rust_triple_for() {
@@ -174,57 +204,81 @@ fi
 
 mkdir -p "$DIST_DIR"
 
-if [[ "$BUILD_MODE" == "host" ]]; then
-  echo "==> [2/3] Menyiapkan zigbuild & rustup targets"
-  ensure_host_zigbuild
-  for arch in "${TARGETS[@]}"; do
-    triple="$(rust_triple_for "$arch")"
-    if ! rustup target list --installed | grep -qx "$triple"; then
-      rustup target add "$triple"
-    fi
-  done
+if [[ "$SKIP_RUST" != "1" ]]; then
+  if [[ "$BUILD_MODE" == "host" ]]; then
+    echo "==> [2/3] Menyiapkan zigbuild & rustup targets"
+    ensure_host_zigbuild
+    for arch in "${TARGETS[@]}"; do
+      triple="$(rust_triple_for "$arch")"
+      if ! rustup target list --installed | grep -qx "$triple"; then
+        rustup target add "$triple"
+      fi
+    done
 
-  echo "==> [3/3] Kompilasi Rust via cargo-zigbuild"
-  for arch in "${TARGETS[@]}"; do
-    triple="$(rust_triple_for "$arch")"
-    if [[ "$LIBC_MODE" == "gnu" ]]; then
-      zig_target="${triple}.2.28"
-    else
-      zig_target="${triple}"
-    fi
-    rm -f "${DIST_DIR}/al-blaster-linux-${arch}" "${DIST_DIR}/al-blaster-linux-${arch}.tar.gz"
-    echo "--- Building ${arch} (${zig_target}) ---"
-    cargo zigbuild --release --target-dir "${ROOT_DIR}/target/cross" --target "$zig_target"
-    cp "${ROOT_DIR}/target/cross/${triple}/release/al-blaster" "${DIST_DIR}/al-blaster-linux-${arch}"
-  done
-else
-  echo "==> [2/3] Menyiapkan Docker cross-builder image (${BUILDER_IMAGE})"
+    echo "==> [3/3] Kompilasi Rust via cargo-zigbuild"
+    for arch in "${TARGETS[@]}"; do
+      triple="$(rust_triple_for "$arch")"
+      if [[ "$LIBC_MODE" == "gnu" ]]; then
+        zig_target="${triple}.2.28"
+      else
+        zig_target="${triple}"
+      fi
+      rm -f "${DIST_DIR}/al-blaster-linux-${arch}" \
+        "${DIST_DIR}/al-blaster-linux-${arch}.tar.gz" \
+        "${DIST_DIR}/al-blaster_"*"_${arch}.deb"
+      echo "--- Building ${arch} (${zig_target}) ---"
+      cargo zigbuild --release --target-dir "${ROOT_DIR}/target/cross" --target "$zig_target"
+      cp "${ROOT_DIR}/target/cross/${triple}/release/al-blaster" "${DIST_DIR}/al-blaster-linux-${arch}"
+    done
+  else
+    echo "==> [2/3] Menyiapkan Docker cross-builder image (${BUILDER_IMAGE})"
+    docker build --load -f "${ROOT_DIR}/Dockerfile.cross" -t "${BUILDER_IMAGE}" "${ROOT_DIR}"
+
+    mkdir -p "${CARGO_CACHE_DIR}"
+
+    echo "==> [3/3] Kompilasi Rust di dalam container"
+    TARGET_DIR_IN_CONTAINER="target/cross"
+    CMD_STR="set -euo pipefail; mkdir -p dist;"
+    for arch in "${TARGETS[@]}"; do
+      triple="$(rust_triple_for "$arch")"
+      if [[ "$LIBC_MODE" == "gnu" ]]; then
+        zig_target="${triple}.2.28"
+      else
+        zig_target="${triple}"
+      fi
+      CMD_STR+=" rm -f dist/al-blaster-linux-${arch} dist/al-blaster-linux-${arch}.tar.gz dist/al-blaster_*_${arch}.deb;"
+      CMD_STR+=" echo '--- Building ${arch} (${zig_target}) ---';"
+      CMD_STR+=" cargo zigbuild --release --target-dir ${TARGET_DIR_IN_CONTAINER} --target ${zig_target};"
+      CMD_STR+=" cp ${TARGET_DIR_IN_CONTAINER}/${triple}/release/al-blaster dist/al-blaster-linux-${arch};"
+      if [[ "$MAKE_DEB" == "1" ]]; then
+        CMD_STR+=" bash packaging/deb/build-deb.sh ${arch} dist/al-blaster-linux-${arch} dist ${LIBC_MODE};"
+      fi
+    done
+
+    docker run --rm \
+      --user "$(id -u):$(id -g)" \
+      -e HOME=/tmp \
+      -e CARGO_HOME=/cargo-cache \
+      -v "${ROOT_DIR}:/work" \
+      -v "${CARGO_CACHE_DIR}:/cargo-cache" \
+      -w /work \
+      "${BUILDER_IMAGE}" \
+      bash -c "$CMD_STR"
+  fi
+elif [[ "$MAKE_DEB" == "1" && "$BUILD_MODE" == "docker" ]]; then
+  echo "==> Menyiapkan Docker cross-builder image (${BUILDER_IMAGE}) untuk packaging .deb"
   docker build --load -f "${ROOT_DIR}/Dockerfile.cross" -t "${BUILDER_IMAGE}" "${ROOT_DIR}"
 
-  mkdir -p "${CARGO_CACHE_DIR}"
-
-  echo "==> [3/3] Kompilasi Rust di dalam container"
-  TARGET_DIR_IN_CONTAINER="target/cross"
-  CMD_STR="set -euo pipefail; mkdir -p dist;"
+  CMD_STR="set -euo pipefail;"
   for arch in "${TARGETS[@]}"; do
-    triple="$(rust_triple_for "$arch")"
-    if [[ "$LIBC_MODE" == "gnu" ]]; then
-      zig_target="${triple}.2.28"
-    else
-      zig_target="${triple}"
-    fi
-    CMD_STR+=" rm -f dist/al-blaster-linux-${arch} dist/al-blaster-linux-${arch}.tar.gz;"
-    CMD_STR+=" echo '--- Building ${arch} (${zig_target}) ---';"
-    CMD_STR+=" cargo zigbuild --release --target-dir ${TARGET_DIR_IN_CONTAINER} --target ${zig_target};"
-    CMD_STR+=" cp ${TARGET_DIR_IN_CONTAINER}/${triple}/release/al-blaster dist/al-blaster-linux-${arch};"
+    CMD_STR+=" rm -f dist/al-blaster_*_${arch}.deb;"
+    CMD_STR+=" bash packaging/deb/build-deb.sh ${arch} dist/al-blaster-linux-${arch} dist ${LIBC_MODE};"
   done
 
   docker run --rm \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
-    -e CARGO_HOME=/cargo-cache \
     -v "${ROOT_DIR}:/work" \
-    -v "${CARGO_CACHE_DIR}:/cargo-cache" \
     -w /work \
     "${BUILDER_IMAGE}" \
     bash -c "$CMD_STR"
@@ -232,17 +286,29 @@ fi
 
 for arch in "${TARGETS[@]}"; do
   bin="${DIST_DIR}/al-blaster-linux-${arch}"
+  if [[ ! -f "$bin" ]]; then
+    echo "Error: Binary ${bin} tidak ditemukan. Jalankan ./build.sh --deb tanpa --deb-only terlebih dahulu." >&2
+    exit 1
+  fi
   chmod +x "$bin"
   if [[ "$MAKE_ARCHIVE" == "1" ]]; then
     tar -czf "${DIST_DIR}/al-blaster-linux-${arch}.tar.gz" \
       -C "${DIST_DIR}" "al-blaster-linux-${arch}" \
       -C "${ROOT_DIR}" ".env.example" "README.md"
   fi
+  if [[ "$MAKE_DEB" == "1" && "$BUILD_MODE" == "host" ]]; then
+    rm -f "${DIST_DIR}/al-blaster_"*"_${arch}.deb"
+    bash "${ROOT_DIR}/packaging/deb/build-deb.sh" "$arch" "$bin" "$DIST_DIR" "$LIBC_MODE"
+  fi
 done
 
 (
   cd "$DIST_DIR"
-  sha256sum al-blaster-linux-* > SHA256SUMS
+  shopt -s nullglob
+  checksum_files=(al-blaster-linux-* al-blaster_*.deb)
+  if [[ ${#checksum_files[@]} -gt 0 ]]; then
+    sha256sum "${checksum_files[@]}" > SHA256SUMS
+  fi
 )
 
 echo ""

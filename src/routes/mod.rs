@@ -244,6 +244,38 @@ mod tests {
         assert_eq!(st, StatusCode::CREATED);
         assert_eq!(res["enqueued"], 1);
         assert_eq!(res["rejected"].as_array().unwrap().len(), 1);
+        assert_eq!(res["campaign"]["auto_failover"], false);
+    }
+
+    #[tokio::test]
+    async fn api_resolves_sender_by_phone_and_persists_auto_failover() {
+        let (app, state) = test_app().await;
+        let now = chrono::Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO devices (id, label, phone_number, jid, gowa_state, created_at, updated_at) VALUES ('wa-slot-2', 'Marketing 2', '628222000333', '628222000333:1@s.whatsapp.net', 'logged_in', ?, ?)",
+        )
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let (st, msg) = json_req(
+            &app,
+            Method::POST,
+            "/api/messages",
+            Some(json!({
+                "phone": "081234567890",
+                "message": "Tes pengirim nomor",
+                "device_id": "08222000333",
+                "auto_failover": true
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(msg["requested_device_id"], "wa-slot-2");
+        assert_eq!(msg["auto_failover"], true);
     }
 
     #[tokio::test]

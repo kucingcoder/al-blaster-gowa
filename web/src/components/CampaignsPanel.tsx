@@ -28,6 +28,7 @@ export function CampaignsPanel({
   );
   const [priority, setPriority] = useState(0);
   const [deviceId, setDeviceId] = useState('');
+  const [autoFailover, setAutoFailover] = useState(false);
   const [scheduledLocal, setScheduledLocal] = useState('');
   const [previewSeed, setPreviewSeed] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -75,6 +76,7 @@ export function CampaignsPanel({
         media_url: mediaType === 'text' ? '' : mediaUrl.trim(),
         priority,
         device_id: deviceId || undefined,
+        auto_failover: autoFailover,
         scheduled_at,
         recipients: parsedRecipients,
       });
@@ -266,16 +268,16 @@ export function CampaignsPanel({
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="camp-dev">Perangkat Pengirim</label>
+              <label htmlFor="camp-dev">Perangkat / Nomor Pengirim</label>
               <select
                 id="camp-dev"
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
               >
-                <option value="">Auto-Rotate Semua Perangkat Sehat</option>
+                <option value="">Default Sistem (Nomor/Akun Default)</option>
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.label || d.id} ({d.gowa_state})
+                    {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
                   </option>
                 ))}
               </select>
@@ -290,6 +292,18 @@ export function CampaignsPanel({
                 onChange={(e) => setScheduledLocal(e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="checkbox-row">
+            <input
+              id="camp-failover"
+              type="checkbox"
+              checked={autoFailover}
+              onChange={(e) => setAutoFailover(e.target.checked)}
+            />
+            <label htmlFor="camp-failover">
+              Ganti nomor otomatis jika perangkat utama bermasalah (terputus, timelock, error, atau kuota habis)
+            </label>
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={submitting}>

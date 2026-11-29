@@ -17,7 +17,7 @@ use worker::AppState;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    load_env();
 
     fmt()
         .with_env_filter(
@@ -67,4 +67,19 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     info!("Shutting down al-blaster gracefully");
+}
+
+fn load_env() {
+    if dotenvy::dotenv().is_ok() {
+        return;
+    }
+
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(exe_dir) = exe_path.parent()
+    {
+        let env_near_exe = exe_dir.join(".env");
+        if env_near_exe.is_file() {
+            let _ = dotenvy::from_path(env_near_exe);
+        }
+    }
 }

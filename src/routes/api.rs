@@ -445,10 +445,10 @@ pub async fn update_device(
         Some(v) => v,
         None => existing.daily_limit_override,
     };
-    let cooldown_until = if req.clear_cooldown.unwrap_or(false) {
-        None
+    let (cooldown_until, cooldown_reason) = if req.clear_cooldown.unwrap_or(false) {
+        (None, String::new())
     } else {
-        existing.cooldown_until
+        (existing.cooldown_until, existing.cooldown_reason)
     };
     let timelock_until = if req.clear_timelock.unwrap_or(false) {
         None
@@ -468,6 +468,7 @@ pub async fn update_device(
             enabled = ?,
             daily_limit_override = ?,
             cooldown_until = ?,
+            cooldown_reason = ?,
             timelock_until = ?,
             consecutive_errors = ?,
             last_error = ?,
@@ -480,6 +481,7 @@ pub async fn update_device(
     .bind(enabled)
     .bind(daily_limit_override)
     .bind(cooldown_until)
+    .bind(cooldown_reason)
     .bind(timelock_until)
     .bind(consecutive_errors)
     .bind(last_error)
@@ -528,13 +530,20 @@ pub async fn enqueue_message(
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty());
 
+    let requested_device_id = resolve_requested_device_id(
+        &state.pool,
+        req.device_id,
+        &settings.default_country_code,
+    )
+    .await?;
+
     let inserted = sqlx::query_as::<_, Message>(
         r#"
         INSERT INTO messages (
             uuid, idempotency_key, recipient, raw_recipient, message_type, template_text,
             variables_json, media_url, priority, bypass_active_hours, requested_device_id,
-            status, max_attempts, scheduled_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+            auto_failover, status, max_attempts, scheduled_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
         RETURNING *
         "#,
     )
@@ -548,7 +557,8 @@ pub async fn enqueue_message(
     .bind(req.media_url.trim())
     .bind(req.priority)
     .bind(req.bypass_active_hours)
-    .bind(req.device_id.filter(|d| !d.trim().is_empty()))
+    .bind(requested_device_id)
+    .bind(req.auto_failover)
     .bind(settings.max_retries)
     .bind(scheduled_at)
     .bind(&now)
@@ -575,6 +585,7 @@ pub async fn bulk_enqueue(
         media_url: req.media_url,
         priority: req.priority,
         requested_device_id: req.device_id,
+        auto_failover: req.auto_failover,
         scheduled_at: req.scheduled_at,
         recipients: req.recipients,
     };
@@ -631,7 +642,12 @@ async fn create_campaign_internal(
     let now = Utc::now().to_rfc3339();
     let campaign_id = Uuid::new_v4().to_string();
     let total = valid_items.len() as i64;
-    let req_device = req.requested_device_id.filter(|d| !d.trim().is_empty());
+    let req_device = resolve_requested_device_id(
+        &state.pool,
+        req.requested_device_id,
+        &settings.default_country_code,
+    )
+    .await?;
 
     let mut tx = state.pool.begin().await?;
 
@@ -639,8 +655,8 @@ async fn create_campaign_internal(
         r#"
         INSERT INTO campaigns (
             id, name, template_text, media_type, media_url, priority,
-            requested_device_id, status, total_count, scheduled_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
+            requested_device_id, auto_failover, status, total_count, scheduled_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
         RETURNING *
         "#,
     )
@@ -651,6 +667,7 @@ async fn create_campaign_internal(
     .bind(req.media_url.trim())
     .bind(req.priority)
     .bind(&req_device)
+    .bind(req.auto_failover)
     .bind(total)
     .bind(&scheduled_at)
     .bind(&now)
@@ -665,9 +682,9 @@ async fn create_campaign_internal(
             r#"
             INSERT INTO messages (
                 uuid, campaign_id, recipient, raw_recipient, message_type, template_text,
-                variables_json, media_url, priority, requested_device_id,
+                variables_json, media_url, priority, requested_device_id, auto_failover,
                 status, max_attempts, scheduled_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
             "#,
         )
         .bind(&msg_uuid)
@@ -680,6 +697,7 @@ async fn create_campaign_internal(
         .bind(req.media_url.trim())
         .bind(req.priority)
         .bind(&req_device)
+        .bind(req.auto_failover)
         .bind(settings.max_retries)
         .bind(&scheduled_at)
         .bind(&now)
@@ -1211,4 +1229,19 @@ pub async fn gowa_webhook(
     }
 
     Ok(Json(json!({ "received": true, "event": event_name })))
+}
+
+async fn resolve_requested_device_id(
+    pool: &sqlx::SqlitePool,
+    raw: Option<String>,
+    default_country_code: &str,
+) -> AppResult<Option<String>> {
+    let Some(trimmed) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let devices = db::list_devices(pool).await?;
+    if let Some(dev) = db::find_device_by_spec(&devices, &trimmed, default_country_code) {
+        return Ok(Some(dev.id.clone()));
+    }
+    Ok(Some(trimmed))
 }

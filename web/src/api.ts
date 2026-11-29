@@ -131,6 +131,7 @@ export const api = {
     priority?: number;
     bypass_active_hours?: boolean;
     device_id?: string;
+    auto_failover?: boolean;
     scheduled_at?: string;
     idempotency_key?: string;
   }) =>
@@ -146,6 +147,7 @@ export const api = {
     media_url?: string;
     priority: number;
     device_id?: string;
+    auto_failover?: boolean;
     scheduled_at?: string;
     recipients: RecipientInput[];
   }) =>

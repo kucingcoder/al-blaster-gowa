@@ -1,0 +1,72 @@
+#!/bin/sh
+set -e
+
+APP_DIR="/etc/al-blaster"
+APP_USER="al-blaster"
+APP_GROUP="al-blaster"
+SERVICE_NAME="al-blaster.service"
+
+if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ]; then
+    if ! getent group "$APP_GROUP" >/dev/null 2>&1; then
+        groupadd --system "$APP_GROUP"
+    fi
+
+    if ! getent passwd "$APP_USER" >/dev/null 2>&1; then
+        NOLOGIN_SHELL="/usr/sbin/nologin"
+        if [ ! -x "$NOLOGIN_SHELL" ]; then
+            NOLOGIN_SHELL="/bin/false"
+        fi
+        useradd --system \
+            --gid "$APP_GROUP" \
+            --home-dir "$APP_DIR" \
+            --no-create-home \
+            --shell "$NOLOGIN_SHELL" \
+            --comment "al-blaster daemon" \
+            "$APP_USER"
+    fi
+
+    if [ -d "$APP_DIR" ]; then
+        chown "$APP_USER:$APP_GROUP" "$APP_DIR"
+        chmod 0755 "$APP_DIR"
+    fi
+
+    if [ -f "$APP_DIR/al-blaster" ]; then
+        chown root:root "$APP_DIR/al-blaster"
+        chmod 0755 "$APP_DIR/al-blaster"
+    fi
+
+    if [ -f "$APP_DIR/.env" ]; then
+        chown root:"$APP_GROUP" "$APP_DIR/.env"
+        chmod 0640 "$APP_DIR/.env"
+    fi
+
+    if [ -f "$APP_DIR/.env.example" ]; then
+        chown root:root "$APP_DIR/.env.example"
+        chmod 0644 "$APP_DIR/.env.example"
+    fi
+
+    for dbfile in "$APP_DIR"/al-blaster.db "$APP_DIR"/al-blaster.db-wal "$APP_DIR"/al-blaster.db-shm; do
+        if [ -e "$dbfile" ]; then
+            chown "$APP_USER:$APP_GROUP" "$dbfile"
+        fi
+    done
+
+    if command -v systemctl >/dev/null 2>&1; then
+        if [ -z "$2" ]; then
+            systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
+        fi
+
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            if [ -z "$2" ]; then
+                systemctl start "$SERVICE_NAME" || true
+            elif systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+                systemctl restart "$SERVICE_NAME" || true
+            else
+                systemctl try-restart "$SERVICE_NAME" || true
+            fi
+        fi
+    fi
+fi
+
+exit 0

@@ -128,7 +128,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     setApiKeyInput(key);
   };
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8080';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:16969';
 
   return (
     <div className="two-col-grid">
@@ -194,8 +194,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="st-dev-id">Default Device ID (opsional)</label>
-              <span className="hint">Isi jika GoWA memakai X-Device-Id tertentu pada mode single-device</span>
+              <label htmlFor="st-dev-id">Default Device ID / Nomor Pengirim (opsional)</label>
+              <span className="hint">Isi ID GoWA atau nomor WA (mis. 628xx/08xx) sebagai akun default saat request tidak memilih device. Jika kosong, memakai perangkat aktif pertama.</span>
               <input
                 id="st-dev-id"
                 type="text"
@@ -476,6 +476,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     "phone": "081234567890",
     "message": "{Halo|Hai} {{name}}, kode OTP Anda: {{otp}}",
     "variables": { "name": "Andi", "otp": "482910" },
+    "device_id": "081122334455",
+    "auto_failover": false,
     "priority": 10,
     "idempotency_key": "otp-andi-482910"
   }'`}</pre>
@@ -488,6 +490,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
   ${settings?.has_api_key ? '-H "X-API-Key: <API_KEY>" \\\n  ' : ''}-d '{
     "campaign_name": "Tagihan November",
     "template_text": "{Halo|Selamat pagi} {{name}}, tagihan {{inv}} jatuh tempo.",
+    "device_id": "081122334455",
+    "auto_failover": true,
     "priority": 0,
     "recipients": [
       { "phone": "081234567890", "variables": { "name": "Budi", "inv": "#101" } },
