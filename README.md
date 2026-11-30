@@ -42,21 +42,10 @@ This automatically registers the signed APT repository, installs `al-blaster`, a
 1. Sign in to the Web Dashboard using your admin password.
 2. Open **Devices**, add a device, and link it via **QR Code Scan** or an **8-character Pairing Code** from WhatsApp on your phone (*Linked Devices*).
 
-### 4. Update, Check Status & Uninstall
+### 4. Update
 
 ```bash
-# Update to the latest release (settings & WA sessions are preserved)
 sudo apt-get update && sudo apt-get upgrade
-
-# Check service status & stream logs
-sudo systemctl status al-blaster
-sudo journalctl -u al-blaster -f
-
-# Uninstall application (keeps settings & SQLite database)
-sudo apt remove al-blaster
-
-# Complete removal including all data & configuration
-sudo apt purge al-blaster
 ```
 
 ---
