@@ -7,6 +7,18 @@ A lightweight, standalone **WhatsApp Gateway & Bulk Message Blaster** built in p
 
 ---
 
+## Web Dashboard Preview
+
+| Overview & 7-Day Activity | First-Time Setup Wizard |
+| :---: | :---: |
+| ![Gateway Overview](docs/screenshots/overview.png) | ![Initial Setup Wizard](docs/screenshots/setup.png) |
+
+| Devices & Webhooks | Server-Side Outbound Queue |
+| :---: | :---: |
+| ![WhatsApp Devices](docs/screenshots/devices.png) | ![Outbound Queue DataTable](docs/screenshots/queue.png) |
+
+---
+
 ## Quick Install & Usage (End Users)
 
 ### 1. Install on Linux Server / Desktop (Ubuntu & Debian)
@@ -22,13 +34,13 @@ This automatically registers the signed APT repository, installs `al-blaster`, a
 ### 2. Initial Setup via Browser
 
 1. Open your browser and visit `http://<SERVER-IP>:16969` (or `http://localhost:16969` locally).
-2. Complete the **Setup Wizard** to create your admin password, choose your timezone, select an anti-ban pacing profile, and optionally create your first WhatsApp slot and API Key.
+2. Complete the 2-step **Setup Wizard** to set your gateway name, country code, and timezone, then create your dashboard password and choose a delivery pacing profile.
 3. No manual `.env` or configuration file editing is required.
 
 ### 3. Link Your WhatsApp Number
 
 1. Sign in to the Web Dashboard using your admin password.
-2. Open **WA Devices**, add a device, and link it via **QR Code Scan** or an **8-character Pairing Code** from WhatsApp on your phone (*Linked Devices*).
+2. Open **Devices**, add a device, and link it via **QR Code Scan** or an **8-character Pairing Code** from WhatsApp on your phone (*Linked Devices*).
 
 ### 4. Update, Check Status & Uninstall
 
