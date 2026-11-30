@@ -239,7 +239,7 @@ export function App() {
       setAuthError(
         err instanceof Error
           ? err.message
-          : 'Password dashboard salah. Periksa kembali password Anda.',
+          : 'Incorrect dashboard password. Please check your password and try again.',
       );
     } finally {
       setLoggingIn(false);
@@ -250,10 +250,10 @@ export function App() {
     await api.logout().catch(() => {});
     if (passwordRequired) {
       setAuthNeeded(true);
-      notify('info', 'Keluar dari sesi dashboard', 'Masukkan password dashboard untuk masuk kembali.');
+      notify('info', 'Signed out of dashboard', 'Enter your dashboard password to sign back in.');
     } else {
       navigateTo('settings');
-      notify('info', 'Password belum diatur', 'Atur Password Dashboard Admin di halaman Pengaturan untuk mengunci dashboard.');
+      notify('info', 'Password not set', 'Set a Dashboard Admin Password in Settings to lock the dashboard.');
     }
   };
 
@@ -261,7 +261,7 @@ export function App() {
     return (
       <div className="setup-shell">
         <div className="card" style={{ padding: '1.5rem 2rem' }}>
-          <strong>Memuat al-blaster...</strong>
+          <strong>Loading al-blaster...</strong>
         </div>
       </div>
     );
@@ -296,12 +296,12 @@ export function App() {
           <div className="brand" style={{ marginBottom: '1rem' }}>
             <BrandLogo size={44} />
             <div>
-              <h1 className="brand-title">Masuk ke al-blaster</h1>
+              <h1 className="brand-title">Sign in to al-blaster</h1>
               <p className="brand-sub">Pure-Rust WhatsApp Gateway &amp; Anti-Ban</p>
             </div>
           </div>
           <p className="card-subtitle" style={{ marginBottom: '1rem' }}>
-            Masukkan password admin Dashboard Web untuk mengelola gateway (API Key hanya digunakan untuk REST API eksternal).
+            Enter your Web Dashboard admin password to manage the gateway (API Keys are for external REST API access only).
           </p>
           <form className="form-stack" onSubmit={handleAuthSubmit}>
             {authError ? (
@@ -310,7 +310,7 @@ export function App() {
               </div>
             ) : null}
             <div className="field">
-              <label htmlFor="auth-pwd">Password Dashboard</label>
+              <label htmlFor="auth-pwd">Dashboard Password</label>
               <div className="password-row">
                 <input
                   id="auth-pwd"
@@ -331,12 +331,12 @@ export function App() {
                   aria-pressed={showLoginPassword}
                   onClick={() => setShowLoginPassword((v) => !v)}
                 >
-                  {showLoginPassword ? 'Sembunyi' : 'Lihat'}
+                  {showLoginPassword ? 'Hide' : 'Show'}
                 </button>
               </div>
             </div>
             <button type="submit" className="btn btn-primary" disabled={loggingIn}>
-              {loggingIn ? 'Memverifikasi...' : 'Masuk Dashboard'}
+              {loggingIn ? 'Verifying...' : 'Sign In'}
             </button>
           </form>
         </main>
@@ -358,7 +358,7 @@ export function App() {
         onClick={() => setMobileMenuOpen(false)}
       />
 
-      <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Sidebar navigasi">
+      <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Navigation sidebar">
         <div className="sidebar-brand">
           <div className="brand">
             <BrandLogo size={38} />
@@ -372,14 +372,14 @@ export function App() {
           <button
             type="button"
             className="btn btn-sm sidebar-close-btn"
-            aria-label="Tutup menu"
+            aria-label="Close menu"
             onClick={() => setMobileMenuOpen(false)}
           >
             ✕
           </button>
         </div>
 
-        <nav className="sidebar-nav" aria-label="Menu utama">
+        <nav className="sidebar-nav" aria-label="Main menu">
           <div>
             <div className="nav-section-label">Menu</div>
             <div className="nav-list">
@@ -410,7 +410,7 @@ export function App() {
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                   </svg>
-                  Antrian Pesan
+                  Message Queue
                 </span>
                 {pendingQueueCount > 0 ? (
                   <span className="nav-badge">{pendingQueueCount}</span>
@@ -447,7 +447,7 @@ export function App() {
                     <rect x="6" y="2" width="12" height="20" rx="2.5" />
                     <path d="M12 18h.01" />
                   </svg>
-                  Perangkat WA
+                  WA Devices
                 </span>
                 <span className="nav-badge">
                   {stats?.devices_ready ?? 0}/{devices.length}
@@ -465,14 +465,14 @@ export function App() {
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                     <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" />
                   </svg>
-                  Log Anti-Ban
+                  Anti-Ban Logs
                 </span>
               </button>
             </div>
           </div>
 
           <div>
-            <div className="nav-section-label">Sistem</div>
+            <div className="nav-section-label">System</div>
             <div className="nav-list">
               <button
                 type="button"
@@ -504,7 +504,7 @@ export function App() {
                     <circle cx="12" cy="12" r="3" />
                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                   </svg>
-                  Pengaturan
+                  Settings
                 </span>
               </button>
 
@@ -518,7 +518,7 @@ export function App() {
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M16 18l6-6-6-6M8 6l-6 6 6 6" />
                   </svg>
-                  Dokumentasi API
+                  API Docs
                 </span>
               </button>
             </div>
@@ -534,7 +534,7 @@ export function App() {
               setTheme((t) => (t === 'auto' ? 'light' : t === 'light' ? 'dark' : 'auto'))
             }
           >
-            Tema: {theme === 'auto' ? 'Otomatis' : theme === 'dark' ? 'Gelap' : 'Terang'}
+            Theme: {theme === 'auto' ? 'Auto' : theme === 'dark' ? 'Dark' : 'Light'}
           </button>
           <button
             type="button"
@@ -542,7 +542,7 @@ export function App() {
             style={{ justifyContent: 'flex-start' }}
             onClick={() => void handleLogoutDashboard()}
           >
-            {passwordRequired ? 'Keluar' : 'Atur Password'}
+            {passwordRequired ? 'Sign Out' : 'Set Password'}
           </button>
         </div>
       </aside>
@@ -553,7 +553,7 @@ export function App() {
             <button
               type="button"
               className="btn btn-sm mobile-menu-btn"
-              aria-label="Buka menu navigasi"
+              aria-label="Open navigation menu"
               onClick={() => setMobileMenuOpen(true)}
             >
               ☰
@@ -572,13 +572,13 @@ export function App() {
                 <path d="M21 21l-4.35-4.35" />
               </svg>
               <label htmlFor="global-search" className="visually-hidden">
-                Cari pesan atau nomor
+                Search messages or phone numbers
               </label>
               <input
                 ref={searchRef}
                 id="global-search"
                 type="search"
-                placeholder="Cari nomor atau isi pesan..."
+                placeholder="Search phone number or error..."
                 value={topSearchDraft}
                 onChange={(e) => setTopSearchDraft(e.target.value)}
               />
@@ -591,14 +591,14 @@ export function App() {
           <div className="topbar-actions">
             <span className={`status-pill ${sseConnected ? 'ok' : 'neutral'}`}>
               <span className="dot" aria-hidden="true" />
-              {sseConnected ? 'Live' : 'Menghubungkan...'}
+              {sseConnected ? 'Live' : 'Connecting...'}
             </span>
 
             <div className="gateway-chip">
               <BrandLogo size={28} />
               <div className="gateway-chip-text">
                 <strong>{settings?.wa_device_name || 'al-blaster'}</strong>
-                <span>{passwordRequired ? 'Password Aktif' : 'Belum Ada Password'}</span>
+                <span>{passwordRequired ? 'Password Protected' : 'No Password Set'}</span>
               </div>
             </div>
 
@@ -607,7 +607,7 @@ export function App() {
               className="btn btn-primary"
               onClick={() => setQuickSendOpen(true)}
             >
-              + Kirim Pesan
+              + Send Message
             </button>
           </div>
         </header>
@@ -617,9 +617,9 @@ export function App() {
             <div className="secret-reveal-banner" role="alert" style={{ marginBottom: '1rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <div>
-                  <strong>Password Dashboard Belum Diatur</strong>
+                  <strong>Dashboard Password Not Set</strong>
                   <div className="hint">
-                    Agar Dashboard Web terlindungi, segera buat Password Admin di menu Pengaturan.
+                    To protect the Web Dashboard, create an Admin Password in Settings right away.
                   </div>
                 </div>
                 <button
@@ -627,7 +627,7 @@ export function App() {
                   className="btn btn-sm btn-primary"
                   onClick={() => navigateTo('settings')}
                 >
-                  Atur Password Sekarang
+                  Set Password Now
                 </button>
               </div>
             </div>

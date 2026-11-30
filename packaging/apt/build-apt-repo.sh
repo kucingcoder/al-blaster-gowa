@@ -12,17 +12,17 @@ usage() {
   cat <<'EOF'
 Usage: build-apt-repo.sh [options]
 
-Menghasilkan struktur repository APT statis (pool, Packages, Release, Release.gpg, InRelease, al-blaster.gpg)
-dari kumpulan file .deb hasil build.
+Generate a static APT repository layout (pool, Packages, Release, Release.gpg, InRelease, al-blaster.gpg)
+from built .deb package files.
 
 Options:
-  --deb-dir <dir>      Direktori sumber file .deb (default: dist)
-  --out-dir <dir>      Direktori output repository APT (default: dist/pages/apt)
-  --suite <name>       Nama suite/codename APT (default: stable)
-  --component <name>   Nama komponen APT (default: main)
-  --gpg-key <id>       Key ID / fingerprint GPG penanda tangan (default: APT_GPG_KEY_ID atau otomatis)
-  --allow-unsigned     Izinkan build indeks APT tanpa tanda tangan GPG (khusus uji lokal)
-  -h, --help           Tampilkan bantuan ini
+  --deb-dir <dir>      Source directory containing .deb files (default: dist)
+  --out-dir <dir>      Output directory for the APT repository (default: dist/pages/apt)
+  --suite <name>       APT suite/codename (default: stable)
+  --component <name>   APT component name (default: main)
+  --gpg-key <id>       Signing GPG Key ID / fingerprint (default: APT_GPG_KEY_ID or auto)
+  --allow-unsigned     Allow building APT index without GPG signature (local testing only)
+  -h, --help           Show this help message
 EOF
 }
 
@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "Opsi tidak dikenal: $1" >&2
+      echo "Unknown option: $1" >&2
       usage
       exit 1
       ;;
@@ -66,24 +66,24 @@ done
 
 for cmd in dpkg-deb dpkg-scanpackages apt-ftparchive gzip; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "Error: Perintah '$cmd' tidak ditemukan. Install paket dpkg-dev dan apt-utils." >&2
+    echo "Error: Command '$cmd' not found. Install dpkg-dev and apt-utils." >&2
     exit 1
   fi
 done
 
 if [[ "$ALLOW_UNSIGNED" != "1" ]] && ! command -v gpg >/dev/null 2>&1; then
-  echo "Error: 'gpg' tidak ditemukan untuk menandatangani repository APT." >&2
+  echo "Error: 'gpg' not found for signing the APT repository." >&2
   exit 1
 fi
 
 if [[ ! -d "$DEB_DIR" ]]; then
-  echo "Error: Direktori .deb tidak ditemukan: $DEB_DIR" >&2
+  echo "Error: .deb directory not found: $DEB_DIR" >&2
   exit 1
 fi
 
 mapfile -t DEB_FILES < <(find "$DEB_DIR" -maxdepth 1 -type f -name '*.deb' | sort)
 if [[ ${#DEB_FILES[@]} -eq 0 ]]; then
-  echo "Error: Tidak ada file .deb ditemukan di $DEB_DIR" >&2
+  echo "Error: No .deb files found in $DEB_DIR" >&2
   exit 1
 fi
 
@@ -131,13 +131,13 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 )
 
 if [[ "$ALLOW_UNSIGNED" == "1" ]]; then
-  echo "==> Peringatan: APT repository dibuat TANPA tanda tangan GPG (--allow-unsigned)."
+  echo "==> Warning: APT repository built WITHOUT GPG signature (--allow-unsigned)."
 else
   if [[ -z "$GPG_KEY" ]]; then
     GPG_KEY="$(gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
   fi
   if [[ -z "$GPG_KEY" ]]; then
-    echo "Error: Tidak ditemukan secret key GPG untuk menandatangani Release APT." >&2
+    echo "Error: No GPG secret key found to sign APT Release." >&2
     exit 1
   fi
 
@@ -162,7 +162,7 @@ else
 
   gpg --batch --verify "${OUT_DIR}/dists/${SUITE}/Release.gpg" "${OUT_DIR}/dists/${SUITE}/Release" >/dev/null 2>&1
   gpg --batch --verify "${OUT_DIR}/dists/${SUITE}/InRelease" >/dev/null 2>&1
-  echo "==> Repository APT berhasil ditandatangani dengan GPG key ${GPG_KEY}"
+  echo "==> APT repository successfully signed with GPG key ${GPG_KEY}"
 fi
 
-echo "==> Repository APT selesai dibangun di ${OUT_DIR} (suite: ${SUITE}, arch: ${ARCH_LIST})"
+echo "==> APT repository built at ${OUT_DIR} (suite: ${SUITE}, arch: ${ARCH_LIST})"

@@ -169,7 +169,7 @@ async fn issue_session_cookie_headers(
     );
     let mut out = HeaderMap::new();
     let header_val = HeaderValue::from_str(&cookie_val)
-        .map_err(|e| AppError::Internal(format!("Header cookie tidak valid: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Invalid cookie header: {e}")))?;
     out.insert(header::SET_COOKIE, header_val);
     Ok(out)
 }
@@ -182,24 +182,24 @@ pub async fn login(
     let settings = db::get_settings(&state.pool).await?;
     if !settings.setup_completed {
         return Err(AppError::Conflict(
-            "Setup awal belum diselesaikan — buka halaman setup terlebih dahulu".to_string(),
+            "Initial setup is not completed yet — please complete the setup wizard first".to_string(),
         ));
     }
     if settings.admin_password_hash.is_empty() {
         return Err(AppError::Conflict(
-            "Password dashboard belum diatur di Pengaturan".to_string(),
+            "Dashboard password is not configured in Settings".to_string(),
         ));
     }
     if !auth::verify_password(req.password, settings.admin_password_hash).await? {
         return Err(AppError::Unauthorized(
-            "Password dashboard salah (API Key hanya digunakan untuk REST API, bukan login dashboard)"
+            "Incorrect dashboard password (API Keys are for REST API access only, not dashboard login)"
                 .to_string(),
         ));
     }
 
     let resp_headers = issue_session_cookie_headers(&state.pool, &headers).await?;
     state
-        .log_activity("info", "auth", None, "Admin login ke Dashboard Web", None)
+        .log_activity("info", "auth", None, "Admin logged in to Web Dashboard", None)
         .await;
     Ok((resp_headers, Json(json!({ "ok": true }))))
 }
@@ -237,7 +237,7 @@ pub async fn change_password(
         let current = req.current_password.unwrap_or_default();
         if !auth::verify_password(current, s.admin_password_hash.clone()).await? {
             return Err(AppError::Unauthorized(
-                "Password saat ini tidak sesuai".to_string(),
+                "Current password does not match".to_string(),
             ));
         }
     }
@@ -263,7 +263,7 @@ pub async fn change_password(
     }
 
     state
-        .log_activity("info", "auth", None, "Password dashboard admin diperbarui", None)
+        .log_activity("info", "auth", None, "Admin dashboard password updated", None)
         .await;
     Ok(Json(json!({ "ok": true })))
 }
@@ -272,12 +272,12 @@ fn validate_admin_password(password: &str) -> AppResult<()> {
     let char_len = password.chars().count();
     if char_len < 6 {
         return Err(AppError::BadRequest(
-            "Password dashboard minimal 6 karakter".to_string(),
+            "Dashboard password must be at least 6 characters".to_string(),
         ));
     }
     if char_len > 128 {
         return Err(AppError::BadRequest(
-            "Password dashboard maksimal 128 karakter".to_string(),
+            "Dashboard password must be at most 128 characters".to_string(),
         ));
     }
     Ok(())
@@ -286,7 +286,7 @@ fn validate_admin_password(password: &str) -> AppResult<()> {
 pub async fn get_setup(State(state): State<AppState>) -> AppResult<Json<Value>> {
     let settings = db::get_settings(&state.pool).await?;
     if settings.setup_completed {
-        return Err(AppError::Conflict("Setup awal sudah diselesaikan".to_string()));
+        return Err(AppError::Conflict("Initial setup is already completed".to_string()));
     }
     Ok(Json(json!({
         "setup_completed": false,
@@ -302,7 +302,7 @@ pub async fn complete_setup(
     let mut s = db::get_settings(&state.pool).await?;
     if s.setup_completed {
         return Err(AppError::Conflict(
-            "Setup awal sudah selesai — gunakan /api/settings untuk mengubah konfigurasi".to_string(),
+            "Initial setup is already completed — use /api/settings to update configuration".to_string(),
         ));
     }
 
@@ -353,7 +353,7 @@ pub async fn complete_setup(
             "info",
             "setup",
             None,
-            "Setup awal melalui Web UI selesai diterapkan (password dashboard aktif)",
+            "Initial setup via Web UI completed (dashboard password enabled)",
             None,
         )
         .await;
@@ -400,7 +400,7 @@ pub async fn create_api_key(
             "api_keys",
             None,
             &format!(
-                "API Key baru dibuat: {} (role: {})",
+                "New API Key created: {} (role: {})",
                 created.key.name, created.key.role
             ),
             None,
@@ -420,7 +420,7 @@ pub async fn update_api_key(
         .bind(&id)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("API Key '{id}' tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("API Key '{id}' not found")))?;
 
     let name = match req.name {
         Some(n) => validate_api_key_name(&n)?,
@@ -442,7 +442,7 @@ pub async fn update_api_key(
     };
 
     let allowed_json = serde_json::to_string(&allowed_device_ids)
-        .map_err(|e| AppError::Internal(format!("Serialize allowed_device_ids gagal: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Failed to serialize allowed_device_ids: {e}")))?;
     let now = Utc::now().to_rfc3339();
 
     let updated = sqlx::query_as::<_, ApiKeyRecord>(
@@ -467,7 +467,7 @@ pub async fn update_api_key(
             "info",
             "api_keys",
             None,
-            &format!("API Key diperbarui: {} (aktif: {})", updated.name, updated.enabled),
+            &format!("API Key updated: {} (enabled: {})", updated.name, updated.enabled),
             None,
         )
         .await;
@@ -484,7 +484,7 @@ pub async fn delete_api_key(
         .bind(&id)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("API Key '{id}' tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("API Key '{id}' not found")))?;
 
     sqlx::query("DELETE FROM api_keys WHERE id = ?")
         .bind(&id)
@@ -496,7 +496,7 @@ pub async fn delete_api_key(
             "info",
             "api_keys",
             None,
-            &format!("API Key dicabut/dihapus: {}", existing.name),
+            &format!("API Key revoked/deleted: {}", existing.name),
             None,
         )
         .await;
@@ -507,7 +507,7 @@ fn validate_api_key_name(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 80 {
         return Err(AppError::BadRequest(
-            "Nama API Key harus antara 1 sampai 80 karakter".to_string(),
+            "API Key name must be between 1 and 80 characters".to_string(),
         ));
     }
     Ok(trimmed.to_string())
@@ -518,7 +518,7 @@ fn validate_api_key_role(raw: &str) -> AppResult<String> {
     match normalized.as_str() {
         "master" | "scoped" => Ok(normalized),
         _ => Err(AppError::BadRequest(
-            "Role API Key harus 'master' atau 'scoped'".to_string(),
+            "API Key role must be 'master' or 'scoped'".to_string(),
         )),
     }
 }
@@ -538,7 +538,7 @@ async fn normalize_allowed_device_ids(
         }
         let dev = db::find_device_by_spec(&devices, trimmed, &settings.default_country_code)
             .ok_or_else(|| {
-                AppError::BadRequest(format!("Perangkat '{trimmed}' tidak ditemukan"))
+                AppError::BadRequest(format!("Device '{trimmed}' not found"))
             })?;
         if !resolved.contains(&dev.id) {
             resolved.push(dev.id.clone());
@@ -547,7 +547,7 @@ async fn normalize_allowed_device_ids(
 
     if resolved.is_empty() {
         return Err(AppError::BadRequest(
-            "API Key bertipe 'scoped' wajib memilih minimal 1 akun WhatsApp".to_string(),
+            "A 'scoped' API Key must select at least 1 WhatsApp device".to_string(),
         ));
     }
     Ok(resolved)
@@ -568,7 +568,7 @@ async fn create_api_key_record(
     };
 
     let allowed_json = serde_json::to_string(&allowed_device_ids)
-        .map_err(|e| AppError::Internal(format!("Serialize allowed_device_ids gagal: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Failed to serialize allowed_device_ids: {e}")))?;
 
     let id = Uuid::new_v4().to_string();
     let raw_key = auth::generate_random_token("alb_", 20);
@@ -838,7 +838,7 @@ pub async fn update_settings(
     apply_and_persist_settings(&state, &mut s, req, false).await?;
 
     state
-        .log_activity("info", "api", None, "Pengaturan sistem & anti-ban diperbarui", None)
+        .log_activity("info", "api", None, "System & anti-ban settings updated", None)
         .await;
     state.notify_worker();
 
@@ -865,7 +865,7 @@ async fn apply_and_persist_settings(
         let trimmed = dn.trim();
         if trimmed.is_empty() || trimmed.len() > 64 {
             return Err(AppError::BadRequest(
-                "Nama perangkat WhatsApp harus antara 1 sampai 64 karakter".to_string(),
+                "WhatsApp device name must be between 1 and 64 characters".to_string(),
             ));
         }
         s.wa_device_name = trimmed.to_string();
@@ -873,7 +873,7 @@ async fn apply_and_persist_settings(
     if let Some(wt) = req.webhook_timeout_sec {
         if !(3..=60).contains(&wt) {
             return Err(AppError::BadRequest(
-                "Timeout webhook harus antara 3 sampai 60 detik".to_string(),
+                "Webhook timeout must be between 3 and 60 seconds".to_string(),
             ));
         }
         s.webhook_timeout_sec = wt;
@@ -881,7 +881,7 @@ async fn apply_and_persist_settings(
     if let Some(cc) = req.default_country_code {
         let digits: String = cc.chars().filter(|c| c.is_ascii_digit()).collect();
         if digits.is_empty() {
-            return Err(AppError::BadRequest("Kode negara default tidak valid".to_string()));
+            return Err(AppError::BadRequest("Invalid default country code".to_string()));
         }
         s.default_country_code = digits;
     }
@@ -890,7 +890,7 @@ async fn apply_and_persist_settings(
     }
     if let Some(min_ms) = req.delay_min_ms {
         if min_ms < 500 {
-            return Err(AppError::BadRequest("Minimal jeda pesan adalah 500 ms".to_string()));
+            return Err(AppError::BadRequest("Minimum message delay is 500 ms".to_string()));
         }
         s.delay_min_ms = min_ms;
     }
@@ -899,18 +899,18 @@ async fn apply_and_persist_settings(
     }
     if s.delay_max_ms < s.delay_min_ms {
         return Err(AppError::BadRequest(
-            "Jeda maksimal harus >= jeda minimal".to_string(),
+            "Maximum delay must be >= minimum delay".to_string(),
         ));
     }
     if let Some(bs) = req.batch_size {
         if bs < 0 {
-            return Err(AppError::BadRequest("Ukuran batch tidak boleh negatif".to_string()));
+            return Err(AppError::BadRequest("Batch size cannot be negative".to_string()));
         }
         s.batch_size = bs;
     }
     if let Some(cd_min) = req.batch_cooldown_min_sec {
         if cd_min < 5 {
-            return Err(AppError::BadRequest("Cooldown minimal 5 detik".to_string()));
+            return Err(AppError::BadRequest("Minimum cooldown is 5 seconds".to_string()));
         }
         s.batch_cooldown_min_sec = cd_min;
     }
@@ -919,12 +919,12 @@ async fn apply_and_persist_settings(
     }
     if s.batch_cooldown_max_sec < s.batch_cooldown_min_sec {
         return Err(AppError::BadRequest(
-            "Cooldown maksimal harus >= cooldown minimal".to_string(),
+            "Maximum cooldown must be >= minimum cooldown".to_string(),
         ));
     }
     if let Some(cap) = req.daily_limit_per_device {
         if cap < 0 {
-            return Err(AppError::BadRequest("Kuota harian tidak boleh negatif".to_string()));
+            return Err(AppError::BadRequest("Daily quota cannot be negative".to_string()));
         }
         s.daily_limit_per_device = cap;
     }
@@ -943,7 +943,7 @@ async fn apply_and_persist_settings(
         let trimmed = tz.trim();
         trimmed
             .parse::<chrono_tz::Tz>()
-            .map_err(|_| AppError::BadRequest(format!("Timezone IANA tidak valid: {trimmed}")))?;
+            .map_err(|_| AppError::BadRequest(format!("Invalid IANA timezone: {trimmed}")))?;
         s.timezone = trimmed.to_string();
     }
     if let Some(v) = req.high_priority_bypass_hours {
@@ -957,14 +957,14 @@ async fn apply_and_persist_settings(
     }
     if let Some(r) = req.max_retries {
         if !(1..=10).contains(&r) {
-            return Err(AppError::BadRequest("Max retries harus antara 1 sampai 10".to_string()));
+            return Err(AppError::BadRequest("Max retries must be between 1 and 10".to_string()));
         }
         s.max_retries = r;
     }
     if let Some(th) = req.auto_pause_error_threshold {
         if !(0..=50).contains(&th) {
             return Err(AppError::BadRequest(
-                "Auto-pause error threshold harus antara 0 sampai 50".to_string(),
+                "Auto-pause error threshold must be between 0 and 50".to_string(),
             ));
         }
         s.auto_pause_error_threshold = th;
@@ -1024,7 +1024,7 @@ async fn apply_and_persist_settings(
 fn validate_hhmm(value: &str) -> AppResult<()> {
     chrono::NaiveTime::parse_from_str(value.trim(), "%H:%M")
         .map(|_| ())
-        .map_err(|_| AppError::BadRequest(format!("Format jam harus HH:MM (contoh 08:00): {value}")))
+        .map_err(|_| AppError::BadRequest(format!("Time format must be HH:MM (e.g. 08:00): {value}")))
 }
 
 pub async fn list_devices(
@@ -1056,7 +1056,7 @@ pub async fn sync_devices(
             "info",
             "whatsapp",
             None,
-            &format!("Status perangkat WhatsApp diperbarui ({} perangkat)", devices.len()),
+            &format!("WhatsApp device status refreshed ({} devices)", devices.len()),
             None,
         )
         .await;
@@ -1078,7 +1078,7 @@ pub async fn create_device(
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             {
                 return Err(AppError::BadRequest(
-                    "ID perangkat hanya boleh huruf, angka, '-' atau '_' (maks 64 karakter)".to_string(),
+                    "Device ID can only contain letters, digits, '-' or '_' (max 64 characters)".to_string(),
                 ));
             }
             custom.to_string()
@@ -1091,7 +1091,7 @@ pub async fn create_device(
         .fetch_optional(&state.pool)
         .await?;
     if existing.is_some() {
-        return Err(AppError::Conflict(format!("Perangkat '{id}' sudah terdaftar")));
+        return Err(AppError::Conflict(format!("Device '{id}' is already registered")));
     }
 
     let webhook_url = crate::webhook::validate_webhook_url(
@@ -1101,7 +1101,7 @@ pub async fn create_device(
     let webhook_enabled = req.webhook_enabled.unwrap_or(false);
     if webhook_enabled && webhook_url.is_empty() {
         return Err(AppError::BadRequest(
-            "Webhook URL wajib diisi saat mengaktifkan webhook".to_string(),
+            "Webhook URL is required when enabling webhook".to_string(),
         ));
     }
 
@@ -1174,7 +1174,7 @@ pub async fn create_device(
             "info",
             "whatsapp",
             Some(&device.id),
-            &format!("Perangkat baru ditambahkan: {} ({})", device.label, device.id),
+            &format!("New device added: {} ({})", device.label, device.id),
             None,
         )
         .await;
@@ -1206,7 +1206,7 @@ async fn ensure_unique_device_api_key(
     let settings = db::get_settings(pool).await?;
     if !settings.api_key.is_empty() && auth::constant_time_eq(candidate, &settings.api_key) {
         return Err(AppError::Conflict(
-            "Device API Key tidak boleh sama dengan Master API Key".to_string(),
+            "Device API Key cannot be the same as the Master API Key".to_string(),
         ));
     }
     let candidate_hash = auth::sha256_hex(candidate);
@@ -1217,7 +1217,7 @@ async fn ensure_unique_device_api_key(
             .await?;
     if let Some(name) = dup_key {
         return Err(AppError::Conflict(format!(
-            "API Key bentrok dengan kunci yang sudah ada '{name}'"
+            "API Key conflicts with existing key '{name}'"
         )));
     }
     let dup: Option<String> = sqlx::query_scalar(
@@ -1229,7 +1229,7 @@ async fn ensure_unique_device_api_key(
     .await?;
     if let Some(other) = dup {
         return Err(AppError::Conflict(format!(
-            "Device API Key sudah digunakan oleh perangkat '{other}'"
+            "Device API Key is already used by device '{other}'"
         )));
     }
     Ok(())
@@ -1240,7 +1240,7 @@ async fn ensure_device_exists(pool: &sqlx::SqlitePool, id: &str) -> AppResult<De
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Perangkat '{id}' tidak ditemukan")))
+        .ok_or_else(|| AppError::NotFound(format!("Device '{id}' not found")))
 }
 
 pub async fn connect_device(
@@ -1349,7 +1349,7 @@ pub async fn delete_device(
             "info",
             "whatsapp",
             Some(&id),
-            &format!("Perangkat dihapus: {} ({})", dev.label, dev.id),
+            &format!("Device deleted: {} ({})", dev.label, dev.id),
             None,
         )
         .await;
@@ -1369,7 +1369,7 @@ pub async fn pair_code_device(
     let phone = req.phone_number.trim();
     if phone.is_empty() {
         return Err(AppError::BadRequest(
-            "Nomor HP wajib diisi untuk pairing code".to_string(),
+            "Phone number is required for pairing code".to_string(),
         ));
     }
 
@@ -1395,7 +1395,7 @@ pub async fn get_device_pairing(
         && !ids.iter().any(|allowed| allowed == &id)
     {
         return Err(AppError::Forbidden(
-            "Akses pairing perangkat lain ditolak".to_string(),
+            "Access to another device's pairing is denied".to_string(),
         ));
     }
     let dev = ensure_device_exists(&state.pool, &id).await?;
@@ -1433,7 +1433,7 @@ pub async fn update_device(
         .bind(&id)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Perangkat '{id}' tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("Device '{id}' not found")))?;
 
     let now = Utc::now().to_rfc3339();
     let label = req.label.unwrap_or(existing.label);
@@ -1480,7 +1480,7 @@ pub async fn update_device(
     let webhook_enabled = req.webhook_enabled.unwrap_or(existing.webhook_enabled);
     if webhook_enabled && webhook_url.is_empty() {
         return Err(AppError::BadRequest(
-            "Webhook URL wajib diisi saat mengaktifkan webhook".to_string(),
+            "Webhook URL is required when enabling webhook".to_string(),
         ));
     }
 
@@ -1574,7 +1574,7 @@ pub async fn test_device_webhook(
     let dev = ensure_device_exists(&state.pool, &id).await?;
     if dev.webhook_url.trim().is_empty() {
         return Err(AppError::BadRequest(
-            "Webhook URL belum diatur untuk perangkat ini".to_string(),
+            "Webhook URL is not configured for this device".to_string(),
         ));
     }
 
@@ -1611,11 +1611,11 @@ pub async fn test_device_webhook(
             Ok(Json(json!({
                 "ok": true,
                 "http_status": code,
-                "detail": format!("Webhook test berhasil diterima endpoint (HTTP {code})"),
+                "detail": format!("Test webhook accepted by endpoint (HTTP {code})"),
             })))
         }
         Err((code_opt, err_msg)) => {
-            let status_txt = format!("Test Gagal: {err_msg}");
+            let status_txt = format!("Test Failed: {err_msg}");
             let _ = sqlx::query(
                 "UPDATE devices SET webhook_last_status = ?, webhook_last_at = ?, updated_at = ? WHERE id = ?",
             )
@@ -1680,7 +1680,7 @@ pub async fn enqueue_message(
     let now = Utc::now().to_rfc3339();
     let msg_uuid = Uuid::new_v4().to_string();
     let vars_json = serde_json::to_string(&req.variables)
-        .map_err(|e| AppError::BadRequest(format!("Variables tidak valid: {e}")))?;
+        .map_err(|e| AppError::BadRequest(format!("Invalid variables: {e}")))?;
     let idemp = req
         .idempotency_key
         .map(|k| k.trim().to_string())
@@ -1769,14 +1769,14 @@ async fn create_campaign_internal(
     req: CreateCampaignRequest,
 ) -> AppResult<(StatusCode, Json<BulkEnqueueResponse>)> {
     if req.name.trim().is_empty() {
-        return Err(AppError::BadRequest("Nama campaign tidak boleh kosong".to_string()));
+        return Err(AppError::BadRequest("Campaign name cannot be empty".to_string()));
     }
     if req.recipients.is_empty() {
-        return Err(AppError::BadRequest("Daftar penerima tidak boleh kosong".to_string()));
+        return Err(AppError::BadRequest("Recipients list cannot be empty".to_string()));
     }
     if req.recipients.len() > 10_000 {
         return Err(AppError::BadRequest(
-            "Maksimal 10.000 penerima per request campaign".to_string(),
+            "Maximum 10,000 recipients per campaign request".to_string(),
         ));
     }
 
@@ -1799,7 +1799,7 @@ async fn create_campaign_internal(
 
     if valid_items.is_empty() {
         return Err(AppError::BadRequest(
-            "Tidak ada nomor tujuan valid yang bisa dimasukkan ke antrian".to_string(),
+            "No valid recipient phone numbers to enqueue".to_string(),
         ));
     }
 
@@ -1878,7 +1878,7 @@ async fn create_campaign_internal(
             "campaign",
             None,
             &format!(
-                "Campaign '{}' dibuat dengan {} pesan ({} ditolak)",
+                "Campaign '{}' created with {} messages ({} rejected)",
                 campaign.name,
                 valid_items.len(),
                 rejected.len()
@@ -1903,20 +1903,20 @@ fn validate_message_payload(message_type: &str, text: &str, media_url: &str) -> 
     match message_type.trim() {
         "text" => {
             if text.trim().is_empty() {
-                return Err(AppError::BadRequest("Isi pesan teks tidak boleh kosong".to_string()));
+                return Err(AppError::BadRequest("Text message content cannot be empty".to_string()));
             }
         }
         "image" | "file" => {
             let trimmed = media_url.trim();
             if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
                 return Err(AppError::BadRequest(
-                    "media_url harus berupa URL http:// atau https:// yang valid".to_string(),
+                    "media_url must be a valid http:// or https:// URL".to_string(),
                 ));
             }
         }
         other => {
             return Err(AppError::BadRequest(format!(
-                "message_type '{other}' tidak didukung (gunakan text, image, atau file)"
+                "Unsupported message_type '{other}' (use text, image, or file)"
             )));
         }
     }
@@ -1928,7 +1928,7 @@ fn validate_optional_rfc3339(value: Option<&str>) -> AppResult<Option<String>> {
         None => Ok(None),
         Some(raw) => {
             let dt = DateTime::parse_from_rfc3339(raw)
-                .map_err(|_| AppError::BadRequest(format!("Format waktu RFC3339 invalid: {raw}")))?;
+                .map_err(|_| AppError::BadRequest(format!("Invalid RFC3339 timestamp: {raw}")))?;
             Ok(Some(dt.with_timezone(&Utc).to_rfc3339()))
         }
     }
@@ -1998,12 +1998,12 @@ pub async fn retry_message(
 ) -> AppResult<Json<Message>> {
     let msg = db::get_message_by_id(&state.pool, id)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Pesan #{id} tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("Message #{id} not found")))?;
     ensure_message_scope(&auth, &msg)?;
 
     if msg.status == "processing" || msg.status == "sent" {
         return Err(AppError::Conflict(format!(
-            "Pesan dengan status '{}' tidak dapat di-retry",
+            "Message with status '{}' cannot be retried",
             msg.status
         )));
     }
@@ -2042,12 +2042,12 @@ pub async fn cancel_message(
 ) -> AppResult<Json<Value>> {
     let msg = db::get_message_by_id(&state.pool, id)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Pesan #{id} tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("Message #{id} not found")))?;
     ensure_message_scope(&auth, &msg)?;
 
     if msg.status != "queued" {
         return Err(AppError::Conflict(format!(
-            "Hanya pesan 'queued' yang bisa dibatalkan (saat ini: '{}')",
+            "Only 'queued' messages can be cancelled (current: '{}')",
             msg.status
         )));
     }
@@ -2076,12 +2076,12 @@ pub async fn delete_message(
 ) -> AppResult<StatusCode> {
     let msg = db::get_message_by_id(&state.pool, id)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Pesan #{id} tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("Message #{id} not found")))?;
     ensure_message_scope(&auth, &msg)?;
 
     if msg.status == "processing" {
         return Err(AppError::Conflict(
-            "Pesan sedang dikirim, tunggu hingga selesai".to_string(),
+            "Message is currently sending, please wait until it finishes".to_string(),
         ));
     }
 
@@ -2125,9 +2125,9 @@ async fn set_queue_paused(state: &AppState, paused: bool) -> AppResult<()> {
         .await?;
 
     let msg = if paused {
-        "Antrian pengiriman dijeda oleh operator"
+        "Send queue paused by operator"
     } else {
-        "Antrian pengiriman dilanjutkan kembali"
+        "Send queue resumed by operator"
     };
     state.log_activity("info", "worker", None, msg, None).await;
     state.emit(LiveEvent::QueueChanged);
@@ -2163,7 +2163,7 @@ pub async fn retry_all_failed(
                 "info",
                 "worker",
                 None,
-                &format!("{affected} pesan gagal dimasukkan kembali ke antrian"),
+                &format!("{affected} failed messages requeued"),
                 None,
             )
             .await;
@@ -2230,7 +2230,7 @@ pub async fn cancel_campaign(
     require_full_access(&auth)?;
     let existing = db::get_campaign(&state.pool, &id)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Campaign '{id}' tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("Campaign '{id}' not found")))?;
     let _ = existing;
 
     let now = Utc::now().to_rfc3339();
@@ -2280,7 +2280,7 @@ pub async fn delete_campaign(
     tx.commit().await?;
 
     if res.rows_affected() == 0 {
-        return Err(AppError::NotFound(format!("Campaign '{id}' tidak ditemukan")));
+        return Err(AppError::NotFound(format!("Campaign '{id}' not found")));
     }
 
     state.emit(LiveEvent::QueueChanged);
@@ -2294,11 +2294,11 @@ async fn update_campaign_status(
 ) -> AppResult<Json<Campaign>> {
     let existing = db::get_campaign(&state.pool, id)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("Campaign '{id}' tidak ditemukan")))?;
+        .ok_or_else(|| AppError::NotFound(format!("Campaign '{id}' not found")))?;
 
     if existing.status == "cancelled" || existing.status == "completed" {
         return Err(AppError::Conflict(format!(
-            "Campaign dengan status '{}' tidak dapat diubah",
+            "Campaign with status '{}' cannot be modified",
             existing.status
         )));
     }
@@ -2344,13 +2344,13 @@ async fn enforce_scoped_sender(
         AuthRole::ScopedApi(allowed_ids) => {
             if allowed_ids.is_empty() {
                 return Err(AppError::Forbidden(
-                    "API Key ini tidak memiliki perangkat WhatsApp yang diizinkan".to_string(),
+                    "This API Key does not have any permitted WhatsApp devices".to_string(),
                 ));
             }
             if let Some(ref req_dev) = resolved {
                 if !allowed_ids.iter().any(|id| id == req_dev) {
                     return Err(AppError::Forbidden(format!(
-                        "API Key ini tidak diizinkan memakai perangkat '{req_dev}' (diizinkan: {})",
+                        "This API Key is not permitted to use device '{req_dev}' (allowed: {})",
                         allowed_ids.join(", ")
                     )));
                 }
@@ -2379,7 +2379,7 @@ fn ensure_message_scope(auth: &AuthContext, msg: &Message) -> AppResult<()> {
                 Ok(())
             } else {
                 Err(AppError::Forbidden(
-                    "Pesan ini bukan milik perangkat yang diizinkan pada API Key ini".to_string(),
+                    "This message does not belong to any device permitted by this API Key".to_string(),
                 ))
             }
         }

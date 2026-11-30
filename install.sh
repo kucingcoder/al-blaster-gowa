@@ -12,13 +12,13 @@ SOURCE_LIST="/etc/apt/sources.list.d/al-blaster.list"
 LEGACY_SOURCES="/etc/apt/sources.list.d/al-blaster.sources"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Error: Harap jalankan script ini sebagai root atau lewat sudo:" >&2
+  echo "Error: Please run this script as root or via sudo:" >&2
   echo "  curl -fsSL https://kucingcoder.github.io/al-blaster-gowa/install.sh | sudo sh" >&2
   exit 1
 fi
 
 if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg >/dev/null 2>&1; then
-  echo "Error: Installer ini hanya mendukung sistem berbasis Debian/Ubuntu (membutuhkan apt-get dan dpkg)." >&2
+  echo "Error: This installer only supports Debian/Ubuntu-based systems (requires apt-get and dpkg)." >&2
   exit 1
 fi
 
@@ -26,7 +26,7 @@ ARCH="$(dpkg --print-architecture)"
 case "$ARCH" in
   amd64|arm64) ;;
   *)
-    echo "Error: Arsitektur '$ARCH' belum didukung. Arsitektur yang tersedia: amd64 dan arm64." >&2
+    echo "Error: Architecture '$ARCH' is not supported. Supported architectures: amd64 and arm64." >&2
     exit 1
     ;;
 esac
@@ -40,7 +40,7 @@ if [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
 fi
 
 if [ -n "$need_pkgs" ]; then
-  echo "==> Menginstall prasyarat sistem:${need_pkgs}"
+  echo "==> Installing system prerequisites:${need_pkgs}"
   apt-get update -qq
   # shellcheck disable=SC2086
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $need_pkgs
@@ -49,7 +49,7 @@ fi
 TMP_KEY="$(mktemp)"
 trap 'rm -f "$TMP_KEY"' EXIT
 
-echo "==> Mengunduh kunci GPG APT dari ${KEY_URL}"
+echo "==> Downloading APT GPG key from ${KEY_URL}"
 if command -v curl >/dev/null 2>&1; then
   curl -fsSL "$KEY_URL" -o "$TMP_KEY"
 else
@@ -57,7 +57,7 @@ else
 fi
 
 if [ ! -s "$TMP_KEY" ]; then
-  echo "Error: File kunci GPG yang diunduh kosong atau tidak valid." >&2
+  echo "Error: Downloaded GPG key file is empty or invalid." >&2
   exit 1
 fi
 
@@ -73,23 +73,23 @@ else
   install -m 0644 "$TMP_KEY" "$KEYRING_PATH"
 fi
 
-echo "==> Mendaftarkan repository APT di ${SOURCE_LIST}"
+echo "==> Registering APT repository at ${SOURCE_LIST}"
 printf 'deb [arch=%s signed-by=%s] %s %s %s\n' \
   "$ARCH" "$KEYRING_PATH" "$REPO_URL" "$SUITE" "$COMPONENT" > "$SOURCE_LIST"
 chmod 0644 "$SOURCE_LIST"
 rm -f "$LEGACY_SOURCES"
 
-echo "==> Memperbarui indeks paket dan menginstall al-blaster (${ARCH})..."
+echo "==> Updating package index and installing al-blaster (${ARCH})..."
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   -o Dpkg::Options::="--force-confdef" \
   -o Dpkg::Options::="--force-confold" \
   al-blaster
 
-INSTALLED_VERSION="$(dpkg-query -W -f='${Version}' al-blaster 2>/dev/null || echo 'terpasang')"
+INSTALLED_VERSION="$(dpkg-query -W -f='${Version}' al-blaster 2>/dev/null || echo 'installed')"
 
 echo ""
-echo "==> Instalasi selesai! (al-blaster ${INSTALLED_VERSION})"
-echo "    Cek layanan : sudo systemctl status al-blaster"
-echo "    Buka Web UI : http://<IP-SERVER>:16969"
-echo "    Update nanti: sudo apt-get update && sudo apt-get upgrade"
+echo "==> Installation complete! (al-blaster ${INSTALLED_VERSION})"
+echo "    Check service : sudo systemctl status al-blaster"
+echo "    Open Web UI   : http://<SERVER-IP>:16969"
+echo "    Update later  : sudo apt-get update && sudo apt-get upgrade"

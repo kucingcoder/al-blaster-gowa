@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             tokio::spawn(async {
                 wait_for_os_signal().await;
-                tracing::warn!("Sinyal penghentian kedua diterima, keluar paksa...");
+                tracing::warn!("Second termination signal received, forcing exit...");
                 std::process::exit(130);
             });
         }),
@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             shutdown_started.notified().await;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         } => {
-            tracing::warn!("HTTP server drain melebihi batas 2 dtk, melanjutkan penutupan...");
+            tracing::warn!("HTTP server drain exceeded 2s timeout, continuing shutdown...");
             None
         }
     };

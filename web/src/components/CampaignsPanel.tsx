@@ -19,12 +19,12 @@ export function CampaignsPanel({
   const captionId = useId();
   const [name, setName] = useState('');
   const [rawRecipients, setRawRecipients] = useState(
-    'phone,name\n081234567890,Budi\n081298765432,Siti',
+    'phone,name\n15550101234,Alice\n15550105678,Bob',
   );
   const [mediaType, setMediaType] = useState<'text' | 'image' | 'file'>('text');
   const [mediaUrl, setMediaUrl] = useState('');
   const [templateText, setTemplateText] = useState(
-    '{Halo|Hai|Selamat {pagi|siang}} {{name}}, ada info penting untuk Anda!',
+    '{Hello|Hi|Good {morning|afternoon}} {{name}}, we have an important update for you!',
   );
   const [priority, setPriority] = useState(0);
   const [deviceId, setDeviceId] = useState('');
@@ -37,7 +37,7 @@ export function CampaignsPanel({
   const [tplInvalid, setTplInvalid] = useState(false);
 
   const parsedRecipients = parseRecipientsText(rawRecipients);
-  const sampleVars = parsedRecipients[0]?.variables ?? { name: 'Budi' };
+  const sampleVars = parsedRecipients[0]?.variables ?? { name: 'Alice' };
   const preview = (() => {
     void previewSeed;
     return previewTemplate(templateText, sampleVars);
@@ -48,7 +48,7 @@ export function CampaignsPanel({
     if (!file) return;
     const text = await file.text();
     setRawRecipients(text);
-    notify('info', 'CSV dimuat', `${parseRecipientsText(text).length} baris penerima terdeteksi.`);
+    notify('info', 'CSV loaded', `${parseRecipientsText(text).length} recipient rows detected.`);
     e.target.value = '';
   };
 
@@ -62,7 +62,7 @@ export function CampaignsPanel({
       return;
     }
     if (parsedRecipients.length === 0) {
-      notify('error', 'Daftar penerima kosong', 'Masukkan minimal satu nomor WhatsApp.');
+      notify('error', 'Recipient list is empty', 'Enter at least one WhatsApp phone number.');
       return;
     }
 
@@ -83,13 +83,13 @@ export function CampaignsPanel({
 
       notify(
         'success',
-        `Campaign "${res.campaign.name}" dibuat`,
-        `${res.enqueued} pesan masuk antrian${res.rejected.length > 0 ? `, ${res.rejected.length} nomor ditolak` : ''}.`,
+        `Campaign "${res.campaign.name}" created`,
+        `${res.enqueued} messages queued${res.rejected.length > 0 ? `, ${res.rejected.length} numbers rejected` : ''}.`,
       );
       setName('');
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal membuat campaign', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to create campaign', err instanceof Error ? err.message : undefined);
     } finally {
       setSubmitting(false);
     }
@@ -106,7 +106,7 @@ export function CampaignsPanel({
       else await api.deleteCampaign(id);
       onRefresh();
     } catch (err) {
-      notify('error', 'Aksi campaign gagal', err instanceof Error ? err.message : undefined);
+      notify('error', 'Campaign action failed', err instanceof Error ? err.message : undefined);
     }
   };
 
@@ -115,9 +115,9 @@ export function CampaignsPanel({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Buat Campaign Blast Cerdas</h2>
+            <h2 className="card-title">Create Smart Blast Campaign</h2>
             <p className="card-subtitle">
-              Gunakan Spintax {'{A|B}'} &amp; variabel {'{{name}}'} agar tiap pesan unik dan aman dari pola spam.
+              Use Spintax {'{A|B}'} &amp; variables {'{{name}}'} so every message is unique and avoids spam patterns.
             </p>
           </div>
         </div>
@@ -125,14 +125,14 @@ export function CampaignsPanel({
         <form className="form-stack" onSubmit={handleSubmit} noValidate>
           <div className="field">
             <label htmlFor="camp-name">
-              Nama Campaign <span aria-hidden="true">*</span>
+              Campaign Name <span aria-hidden="true">*</span>
             </label>
             <input
               id="camp-name"
               name="campaign_name"
               type="text"
               required
-              placeholder="Contoh: Promo Akhir Bulan November"
+              placeholder="e.g., November End-of-Month Promo"
               aria-invalid={nameInvalid ? 'true' : 'false'}
               aria-describedby={nameInvalid ? 'camp-name-err' : undefined}
               value={name}
@@ -143,14 +143,14 @@ export function CampaignsPanel({
               onBlur={(e) => setNameInvalid(!e.target.validity.valid)}
             />
             <span id="camp-name-err" className="error-msg">
-              <span role="img" aria-label="Error">!</span> Nama campaign wajib diisi.
+              <span role="img" aria-label="Error">!</span> Campaign name is required.
             </span>
           </div>
 
           <div className="field">
-            <label htmlFor="camp-csv">Import File CSV / TXT (opsional)</label>
+            <label htmlFor="camp-csv">Import CSV / TXT File (optional)</label>
             <span id="camp-csv-hint" className="hint">
-              Format header contoh: <span className="mono">phone,name,kode</span>
+              Example header format: <span className="mono">phone,name,code</span>
             </span>
             <input
               id="camp-csv"
@@ -163,10 +163,10 @@ export function CampaignsPanel({
 
           <div className="field">
             <label htmlFor="camp-recipients">
-              Daftar Penerima ({parsedRecipients.length} terbaca) <span aria-hidden="true">*</span>
+              Recipients List ({parsedRecipients.length} parsed) <span aria-hidden="true">*</span>
             </label>
             <span id="camp-rec-hint" className="hint">
-              Satu penerima per baris: nomor saja, atau CSV <span className="mono">phone,name,...</span>
+              One recipient per line: phone number only, or CSV <span className="mono">phone,name,...</span>
             </span>
             <textarea
               id="camp-recipients"
@@ -182,33 +182,33 @@ export function CampaignsPanel({
               onBlur={(e) => setRecInvalid(!e.target.validity.valid)}
             />
             <span id="camp-rec-err" className="error-msg">
-              <span role="img" aria-label="Error">!</span> Masukkan minimal satu nomor penerima.
+              <span role="img" aria-label="Error">!</span> Enter at least one recipient number.
             </span>
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="camp-type">Tipe Pesan</label>
+              <label htmlFor="camp-type">Message Type</label>
               <select
                 id="camp-type"
                 value={mediaType}
                 onChange={(e) => setMediaType(e.target.value as 'text' | 'image' | 'file')}
               >
-                <option value="text">Teks</option>
-                <option value="image">Gambar (URL)</option>
-                <option value="file">File / Dokumen (URL)</option>
+                <option value="text">Text</option>
+                <option value="image">Image (URL)</option>
+                <option value="file">File / Document (URL)</option>
               </select>
             </div>
 
             <div className="field">
-              <label htmlFor="camp-priority">Prioritas</label>
+              <label htmlFor="camp-priority">Priority</label>
               <select
                 id="camp-priority"
                 value={priority}
                 onChange={(e) => setPriority(Number(e.target.value))}
               >
-                <option value={0}>Normal (0) — Blast terjadwal</option>
-                <option value={5}>Tinggi (5) — Pengumuman penting</option>
+                <option value={0}>Normal (0) — Scheduled blast</option>
+                <option value={5}>High (5) — Important announcement</option>
               </select>
             </div>
           </div>
@@ -216,7 +216,7 @@ export function CampaignsPanel({
           {mediaType !== 'text' ? (
             <div className="field">
               <label htmlFor="camp-media">
-                URL Media <span aria-hidden="true">*</span>
+                Media URL <span aria-hidden="true">*</span>
               </label>
               <input
                 id="camp-media"
@@ -233,7 +233,7 @@ export function CampaignsPanel({
 
           <div className="field">
             <label htmlFor="camp-tpl">
-              Template Pesan / Caption <span aria-hidden="true">*</span>
+              Message / Caption Template <span aria-hidden="true">*</span>
             </label>
             <textarea
               id="camp-tpl"
@@ -248,19 +248,19 @@ export function CampaignsPanel({
               onBlur={(e) => setTplInvalid(mediaType === 'text' && !e.target.validity.valid)}
             />
             <span id="camp-tpl-err" className="error-msg">
-              <span role="img" aria-label="Error">!</span> Template pesan teks tidak boleh kosong.
+              <span role="img" aria-label="Error">!</span> Text message template cannot be empty.
             </span>
           </div>
 
           <div className="preview-box">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-              <strong>Preview Acak (Baris 1)</strong>
+              <strong>Random Preview (Row 1)</strong>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => setPreviewSeed((s) => s + 1)}
               >
-                Acak Preview
+                Shuffle Preview
               </button>
             </div>
             <div>{preview}</div>
@@ -268,13 +268,13 @@ export function CampaignsPanel({
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="camp-dev">Perangkat / Nomor Pengirim</label>
+              <label htmlFor="camp-dev">Sender Device / Number</label>
               <select
                 id="camp-dev"
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
               >
-                <option value="">Default Sistem (Nomor/Akun Default)</option>
+                <option value="">System Default (Default Number/Device)</option>
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
@@ -284,7 +284,7 @@ export function CampaignsPanel({
             </div>
 
             <div className="field">
-              <label htmlFor="camp-sched">Mulai Kirim Pada (opsional)</label>
+              <label htmlFor="camp-sched">Schedule Start Time (optional)</label>
               <input
                 id="camp-sched"
                 type="datetime-local"
@@ -302,14 +302,14 @@ export function CampaignsPanel({
               onChange={(e) => setAutoFailover(e.target.checked)}
             />
             <label htmlFor="camp-failover">
-              Ganti nomor otomatis jika perangkat utama bermasalah (terputus, timelock, error, atau kuota habis)
+              Auto-failover to another device if primary device has issues (disconnected, timelock, errors, or daily quota reached)
             </label>
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={submitting}>
             {submitting
-              ? 'Memasukkan Campaign...'
-              : `Jalankan Blast (${parsedRecipients.length} penerima)`}
+              ? 'Creating Campaign...'
+              : `Launch Blast (${parsedRecipients.length} recipients)`}
           </button>
         </form>
       </section>
@@ -318,16 +318,16 @@ export function CampaignsPanel({
         <div className="card-header">
           <div>
             <h2 id={captionId} className="card-title">
-              Daftar Campaign ({campaigns.length})
+              Campaigns ({campaigns.length})
             </h2>
             <p className="card-subtitle">
-              Pantau progres dan jeda/lanjutkan campaign kapan saja.
+              Track progress and pause or resume campaigns anytime.
             </p>
           </div>
         </div>
 
         {campaigns.length === 0 ? (
-          <p style={{ color: 'var(--text-muted)' }}>Belum ada campaign yang dibuat.</p>
+          <p style={{ color: 'var(--text-muted)' }}>No campaigns created yet.</p>
         ) : (
           <div className="form-stack" role="region" aria-labelledby={captionId}>
             {campaigns.map((c) => {
@@ -360,10 +360,10 @@ export function CampaignsPanel({
                   </div>
 
                   <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '0.4rem 0' }}>
-                    {c.sent_count} terkirim · {c.failed_count} gagal · {c.total_count} total ({pct}%) · {formatTimestamp(c.created_at)}
+                    {c.sent_count} sent · {c.failed_count} failed · {c.total_count} total ({pct}%) · {formatTimestamp(c.created_at)}
                   </div>
 
-                  <div className="progress-track" aria-label={`Progres ${pct}%`}>
+                  <div className="progress-track" aria-label={`Progress ${pct}%`}>
                     <div className="progress-fill" style={{ inlineSize: `${pct}%` }} />
                   </div>
 
@@ -374,7 +374,7 @@ export function CampaignsPanel({
                         className="btn btn-sm btn-warn"
                         onClick={() => handleCampaignAction(c.id, 'pause')}
                       >
-                        Jeda
+                        Pause
                       </button>
                     ) : null}
                     {c.status === 'paused' ? (
@@ -383,7 +383,7 @@ export function CampaignsPanel({
                         className="btn btn-sm btn-primary"
                         onClick={() => handleCampaignAction(c.id, 'resume')}
                       >
-                        Lanjutkan
+                        Resume
                       </button>
                     ) : null}
                     {c.status === 'running' || c.status === 'paused' ? (
@@ -392,7 +392,7 @@ export function CampaignsPanel({
                         className="btn btn-sm btn-danger"
                         onClick={() => handleCampaignAction(c.id, 'cancel')}
                       >
-                        Batalkan Sisa
+                        Cancel Remaining
                       </button>
                     ) : (
                       <button
@@ -400,7 +400,7 @@ export function CampaignsPanel({
                         className="btn btn-sm"
                         onClick={() => handleCampaignAction(c.id, 'delete')}
                       >
-                        Hapus Campaign
+                        Delete Campaign
                       </button>
                     )}
                   </div>

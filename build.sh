@@ -22,23 +22,23 @@ usage() {
   cat <<'EOF'
 Usage: ./build.sh [options]
 
-Build binary al-blaster (Rust + embedded React Web UI) untuk Linux x86_64 (amd64) dan ARM64 (aarch64).
+Build al-blaster binaries (Rust + embedded React Web UI) for Linux x86_64 (amd64) and ARM64 (aarch64).
 
 Options:
-  --target <all|amd64|arm64>   Target arsitektur (default: all)
-  --libc <musl|gnu>            Tipe C library: musl (static, portable) atau gnu (default: musl)
-  --mode <auto|host|docker>    Cara build: host zigbuild (auto-bootstrap di ~/.cache) atau docker (default: auto)
-  --skip-web                   Lewati build frontend web/dist (gunakan hasil build terakhir)
-  --archive                    Buat arsip .tar.gz siap deploy di dist/
-  --deb                        Buat paket .deb (instalasi di /etc/al-blaster + systemd daemon) di dist/
-  --deb-only                   Kemas ulang binary yang sudah ada di dist/ menjadi .deb tanpa compile ulang
-  -h, --help                   Tampilkan bantuan ini
+  --target <all|amd64|arm64>   Target architecture (default: all)
+  --libc <musl|gnu>            C library: musl (static, portable) or gnu (default: musl)
+  --mode <auto|host|docker>    Build mode: host zigbuild (auto-bootstrapped in ~/.cache) or docker (default: auto)
+  --skip-web                   Skip building web/dist frontend (reuse last build)
+  --archive                    Create deployable .tar.gz archives in dist/
+  --deb                        Build .deb packages (/etc/al-blaster + systemd daemon) in dist/
+  --deb-only                   Repackage existing binaries in dist/ into .deb without recompiling
+  -h, --help                   Show this help message
 
 Output:
   dist/al-blaster-linux-amd64          (x86_64)
   dist/al-blaster-linux-arm64          (arm64 / aarch64)
-  dist/al-blaster_<ver>_amd64.deb      (jika --deb / --deb-only)
-  dist/al-blaster_<ver>_arm64.deb      (jika --deb / --deb-only)
+  dist/al-blaster_<ver>_amd64.deb      (when --deb / --deb-only)
+  dist/al-blaster_<ver>_arm64.deb      (when --deb / --deb-only)
   dist/SHA256SUMS
 EOF
 }
@@ -80,7 +80,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "Opsi tidak dikenal: $1" >&2
+      echo "Unknown option: $1" >&2
       usage
       exit 1
       ;;
@@ -98,7 +98,7 @@ case "$TARGET_SEL" in
     TARGETS=("arm64")
     ;;
   *)
-    echo "Target tidak valid: $TARGET_SEL (pilih: all, amd64, arm64)" >&2
+    echo "Invalid target: $TARGET_SEL (choose: all, amd64, arm64)" >&2
     exit 1
     ;;
 esac
@@ -106,7 +106,7 @@ esac
 case "$LIBC_MODE" in
   musl|gnu) ;;
   *)
-    echo "Libc tidak valid: $LIBC_MODE (pilih: musl, gnu)" >&2
+    echo "Invalid libc: $LIBC_MODE (choose: musl, gnu)" >&2
     exit 1
     ;;
 esac
@@ -118,7 +118,7 @@ if [[ "$BUILD_MODE" == "auto" ]]; then
     elif command -v docker >/dev/null 2>&1; then
       BUILD_MODE="docker"
     else
-      echo "Error: Tidak ditemukan dpkg-deb maupun Docker." >&2
+      echo "Error: Neither dpkg-deb nor Docker found." >&2
       exit 1
     fi
   elif command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
@@ -126,13 +126,13 @@ if [[ "$BUILD_MODE" == "auto" ]]; then
   elif command -v docker >/dev/null 2>&1; then
     BUILD_MODE="docker"
   else
-    echo "Error: Tidak ditemukan Rust toolchain (cargo/rustup) maupun Docker." >&2
+    echo "Error: Neither Rust toolchain (cargo/rustup) nor Docker found." >&2
     exit 1
   fi
 fi
 
 if [[ "$MAKE_DEB" == "1" && "$BUILD_MODE" == "host" ]] && ! command -v dpkg-deb >/dev/null 2>&1; then
-  echo "Error: dpkg-deb tidak ditemukan di host. Instal paket 'dpkg' atau gunakan '--mode docker'." >&2
+  echo "Error: dpkg-deb not found on host. Install 'dpkg' package or use '--mode docker'." >&2
   exit 1
 fi
 
@@ -153,7 +153,7 @@ ensure_host_zigbuild() {
     x86_64|amd64) zig_arch="x86_64" ;;
     aarch64|arm64) zig_arch="aarch64" ;;
     *)
-      echo "Arsitektur host belum didukung auto-bootstrap zig: $host_arch" >&2
+      echo "Host architecture not supported for zig auto-bootstrap: $host_arch" >&2
       exit 1
       ;;
   esac
@@ -165,7 +165,7 @@ ensure_host_zigbuild() {
   if ! command -v zig >/dev/null 2>&1; then
     local zig_dir="${TOOLS_DIR}/zig-${zig_arch}-linux-${ZIG_VERSION}"
     if [[ ! -x "${zig_dir}/zig" ]]; then
-      echo "==> Mengunduh Zig ${ZIG_VERSION} ke ${TOOLS_DIR}..."
+      echo "==> Downloading Zig ${ZIG_VERSION} to ${TOOLS_DIR}..."
       curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${zig_arch}-linux-${ZIG_VERSION}.tar.xz" \
         | tar -xJ -C "${TOOLS_DIR}"
     fi
@@ -176,7 +176,7 @@ ensure_host_zigbuild() {
     local zb_triple="${zig_arch}-unknown-linux-musl"
     local zb_dir="${TOOLS_DIR}/cargo-zigbuild-${zb_triple}"
     if [[ ! -x "${zb_dir}/cargo-zigbuild" ]]; then
-      echo "==> Mengunduh cargo-zigbuild v${ZIGBUILD_VERSION} ke ${zb_dir}..."
+      echo "==> Downloading cargo-zigbuild v${ZIGBUILD_VERSION} to ${zb_dir}..."
       mkdir -p "$zb_dir"
       curl -fsSL "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/cargo-zigbuild-${zb_triple}.tar.xz" \
         | tar -xJ --strip-components=1 -C "$zb_dir"
@@ -186,12 +186,12 @@ ensure_host_zigbuild() {
   fi
 }
 
-echo "==> Mode build: ${BUILD_MODE} | Libc: ${LIBC_MODE} | Targets: ${TARGETS[*]}"
+echo "==> Build mode: ${BUILD_MODE} | Libc: ${LIBC_MODE} | Targets: ${TARGETS[*]}"
 
 if [[ "$SKIP_WEB" != "1" ]]; then
-  echo "==> [1/3] Build Web UI (React + Vite) -> web/dist"
+  echo "==> [1/3] Building Web UI (React + Vite) -> web/dist"
   if ! command -v npm >/dev/null 2>&1; then
-    echo "Error: npm tidak ditemukan untuk mem-build frontend web/." >&2
+    echo "Error: npm not found to build web/ frontend." >&2
     exit 1
   fi
   pushd "${ROOT_DIR}/web" >/dev/null
@@ -206,7 +206,7 @@ mkdir -p "$DIST_DIR"
 
 if [[ "$SKIP_RUST" != "1" ]]; then
   if [[ "$BUILD_MODE" == "host" ]]; then
-    echo "==> [2/3] Menyiapkan zigbuild & rustup targets"
+    echo "==> [2/3] Preparing zigbuild & rustup targets"
     ensure_host_zigbuild
     for arch in "${TARGETS[@]}"; do
       triple="$(rust_triple_for "$arch")"
@@ -215,7 +215,7 @@ if [[ "$SKIP_RUST" != "1" ]]; then
       fi
     done
 
-    echo "==> [3/3] Kompilasi Rust via cargo-zigbuild"
+    echo "==> [3/3] Compiling Rust via cargo-zigbuild"
     for arch in "${TARGETS[@]}"; do
       triple="$(rust_triple_for "$arch")"
       if [[ "$LIBC_MODE" == "gnu" ]]; then
@@ -231,12 +231,12 @@ if [[ "$SKIP_RUST" != "1" ]]; then
       cp "${ROOT_DIR}/target/cross/${triple}/release/al-blaster" "${DIST_DIR}/al-blaster-linux-${arch}"
     done
   else
-    echo "==> [2/3] Menyiapkan Docker cross-builder image (${BUILDER_IMAGE})"
+    echo "==> [2/3] Preparing Docker cross-builder image (${BUILDER_IMAGE})"
     docker build --load -f "${ROOT_DIR}/Dockerfile.cross" -t "${BUILDER_IMAGE}" "${ROOT_DIR}"
 
     mkdir -p "${CARGO_CACHE_DIR}"
 
-    echo "==> [3/3] Kompilasi Rust di dalam container"
+    echo "==> [3/3] Compiling Rust inside container"
     TARGET_DIR_IN_CONTAINER="target/cross"
     CMD_STR="set -euo pipefail; mkdir -p dist;"
     for arch in "${TARGETS[@]}"; do
@@ -266,7 +266,7 @@ if [[ "$SKIP_RUST" != "1" ]]; then
       bash -c "$CMD_STR"
   fi
 elif [[ "$MAKE_DEB" == "1" && "$BUILD_MODE" == "docker" ]]; then
-  echo "==> Menyiapkan Docker cross-builder image (${BUILDER_IMAGE}) untuk packaging .deb"
+  echo "==> Preparing Docker cross-builder image (${BUILDER_IMAGE}) for .deb packaging"
   docker build --load -f "${ROOT_DIR}/Dockerfile.cross" -t "${BUILDER_IMAGE}" "${ROOT_DIR}"
 
   CMD_STR="set -euo pipefail;"
@@ -287,7 +287,7 @@ fi
 for arch in "${TARGETS[@]}"; do
   bin="${DIST_DIR}/al-blaster-linux-${arch}"
   if [[ ! -f "$bin" ]]; then
-    echo "Error: Binary ${bin} tidak ditemukan. Jalankan ./build.sh --deb tanpa --deb-only terlebih dahulu." >&2
+    echo "Error: Binary ${bin} not found. Run ./build.sh --deb without --deb-only first." >&2
     exit 1
   fi
   chmod +x "$bin"
@@ -312,6 +312,6 @@ done
 )
 
 echo ""
-echo "==> Build selesai! Artefak di ${DIST_DIR}:"
+echo "==> Build complete! Artifacts in ${DIST_DIR}:"
 ls -lh "${DIST_DIR}"
 file "${DIST_DIR}"/al-blaster-linux-* 2>/dev/null || true

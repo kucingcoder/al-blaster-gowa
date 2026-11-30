@@ -27,7 +27,7 @@ pub fn current_date_in_tz(tz_name: &str, now: DateTime<Utc>) -> String {
 pub fn normalize_recipient(raw: &str, default_country_code: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Nomor tujuan tidak boleh kosong".to_string());
+        return Err("Recipient phone number cannot be empty".to_string());
     }
 
     if trimmed.eq_ignore_ascii_case("status@broadcast") {
@@ -42,7 +42,7 @@ pub fn normalize_recipient(raw: &str, default_country_code: &str) -> Result<Stri
         ) {
             let clean_user = user.trim();
             if clean_user.is_empty() {
-                return Err(format!("JID tidak valid: {trimmed}"));
+                return Err(format!("Invalid JID: {trimmed}"));
             }
             return Ok(format!("{clean_user}@{domain_lower}"));
         }
@@ -51,7 +51,7 @@ pub fn normalize_recipient(raw: &str, default_country_code: &str) -> Result<Stri
             return normalize_digits(user, default_country_code);
         }
 
-        return Err(format!("Domain JID tidak dikenal: {domain}"));
+        return Err(format!("Unknown JID domain: {domain}"));
     }
 
     normalize_digits(trimmed, default_country_code)
@@ -60,7 +60,7 @@ pub fn normalize_recipient(raw: &str, default_country_code: &str) -> Result<Stri
 fn normalize_digits(input: &str, default_country_code: &str) -> Result<String, String> {
     let digits: String = input.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() < 7 || digits.len() > 16 {
-        return Err(format!("Format nomor tidak valid: '{input}'"));
+        return Err(format!("Invalid phone number format: '{input}'"));
     }
 
     let cc: String = default_country_code
@@ -79,7 +79,7 @@ fn normalize_digits(input: &str, default_country_code: &str) -> Result<String, S
 
 /// Render a message template containing:
 /// - Double-brace variables: `{{name}}` (replaced with variable value or empty string)
-/// - Nested spintax: `{Halo|Hai|Selamat {pagi|siang}}` (picks a random option)
+/// - Nested spintax: `{Hello|Hi|Good {morning|afternoon}}` (picks a random option)
 /// - Single-brace variables when no `|` is present and key exists in `variables`: `{name}`
 pub fn render_message<R: Rng + ?Sized>(
     template: &str,
@@ -325,13 +325,13 @@ mod tests {
     fn renders_nested_spintax_and_variables() {
         let mut rng = StdRng::seed_from_u64(42);
         let mut vars = HashMap::new();
-        vars.insert("name".to_string(), "Budi".to_string());
+        vars.insert("name".to_string(), "Alice".to_string());
         vars.insert("code".to_string(), "9981".to_string());
 
-        let tpl = "{Halo|Hai {Kak|Bro}} {{name}}, kode verifikasi Anda {code}.";
+        let tpl = "{Hello|Hi {Friend|Buddy}} {{name}}, your verification code is {code}.";
         let out = render_message(tpl, &vars, &mut rng);
 
-        assert!(out.contains("Budi"));
+        assert!(out.contains("Alice"));
         assert!(out.contains("9981"));
         assert!(!out.contains('|'));
         assert!(!out.contains("{{"));

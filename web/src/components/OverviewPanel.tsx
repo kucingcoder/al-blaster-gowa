@@ -86,14 +86,14 @@ export function OverviewPanel({
     try {
       if (worker?.queue_paused) {
         await api.resumeQueue();
-        notify('success', 'Antrian dilanjutkan', 'Dispatcher aktif kembali.');
+        notify('success', 'Queue resumed', 'Dispatcher is active again.');
       } else {
         await api.pauseQueue();
-        notify('info', 'Antrian dijeda', 'Pengiriman pesan baru dihentikan sementara.');
+        notify('info', 'Queue paused', 'New outbound dispatches are temporarily paused.');
       }
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal mengubah status antrian', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to update queue state', err instanceof Error ? err.message : undefined);
     }
   };
 
@@ -101,39 +101,39 @@ export function OverviewPanel({
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Overview Gateway</h1>
+          <h1 className="page-title">Gateway Overview</h1>
           <p className="page-subtitle">
-            Ringkasan pengiriman pesan keluar, pesan masuk webhook, dan kesehatan perangkat WhatsApp.
+            Summary of outbound dispatches, pass-through webhook forwarding, and WhatsApp device health.
           </p>
         </div>
         <div className="row-actions">
           <span className="status-pill neutral">
-            {settings?.timezone ?? 'Asia/Jakarta'} · {settings?.active_hour_start ?? '08:00'}–{settings?.active_hour_end ?? '21:00'}
+            {settings?.timezone ?? 'UTC'} · {settings?.active_hour_start ?? '08:00'}–{settings?.active_hour_end ?? '21:00'}
           </span>
           <button
             type="button"
             className={`btn btn-sm ${worker?.queue_paused ? 'btn-primary' : ''}`}
             onClick={handlePauseToggle}
           >
-            {worker?.queue_paused ? 'Lanjutkan Antrian' : 'Jeda Antrian'}
+            {worker?.queue_paused ? 'Resume Queue' : 'Pause Queue'}
           </button>
         </div>
       </div>
 
       {/* Live Dispatcher Banner */}
-      <section className="worker-banner" aria-label="Status dispatcher">
+      <section className="worker-banner" aria-label="Dispatcher status">
         <div className="worker-banner-info">
           <span className={`status-pill ${workerBadgeTone(worker?.state ?? 'idle')}`}>
             <span className="dot" aria-hidden="true" />
-            {worker?.state ?? 'memuat'}
+            {worker?.state ?? 'loading'}
           </span>
           <div className="worker-banner-text">
-            <strong>{worker?.detail ?? 'Memuat status worker...'}</strong>
+            <strong>{worker?.detail ?? 'Loading worker status...'}</strong>
             <span>
               {countdown
-                ? `Aksi berikutnya dalam ${countdown}`
-                : 'Siap memproses antrian sesuai aturan anti-ban'}
-              {worker && !worker.within_active_hours ? ' · Sedang di luar jam kirim aktif' : ''}
+                ? `Next action in ${countdown}`
+                : 'Ready to process queue according to anti-ban rules'}
+              {worker && !worker.within_active_hours ? ' · Currently outside active hours' : ''}
             </span>
           </div>
         </div>
@@ -142,15 +142,15 @@ export function OverviewPanel({
           className="btn btn-sm"
           onClick={() => onNavigate('devices')}
         >
-          Kelola Perangkat ({stats?.devices_ready ?? 0}/{stats?.devices_total ?? 0})
+          Manage Devices ({stats?.devices_ready ?? 0}/{stats?.devices_total ?? 0})
         </button>
       </section>
 
       {/* 4 KPI Stat Cards */}
-      <section className="stats-grid" aria-label="KPI utama">
+      <section className="stats-grid" aria-label="Key metrics">
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Terkirim Hari Ini</p>
+            <p className="stat-label">Sent Today</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M22 2L11 13" />
@@ -162,12 +162,12 @@ export function OverviewPanel({
             <p className="stat-value">{stats?.counts.sent_today ?? 0}</p>
             <span className="stat-delta up">Total: {stats?.counts.sent ?? 0}</span>
           </div>
-          <p className="stat-meta">Gagal/dilewati: {(stats?.counts.failed ?? 0) + (stats?.counts.skipped ?? 0)}</p>
+          <p className="stat-meta">Failed/skipped: {(stats?.counts.failed ?? 0) + (stats?.counts.skipped ?? 0)}</p>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Dalam Antrian</p>
+            <p className="stat-label">In Queue</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <circle cx="12" cy="12" r="9" />
@@ -178,15 +178,15 @@ export function OverviewPanel({
           <div className="stat-value-row">
             <p className="stat-value">{(stats?.counts.queued ?? 0) + (stats?.counts.processing ?? 0)}</p>
             <span className={`stat-delta ${(stats?.counts.processing ?? 0) > 0 ? 'up' : 'neutral'}`}>
-              {stats?.counts.processing ?? 0} diproses
+              {stats?.counts.processing ?? 0} sending
             </span>
           </div>
-          <p className="stat-meta">{stats?.active_campaigns ?? 0} campaign blast aktif</p>
+          <p className="stat-meta">{stats?.active_campaigns ?? 0} active blast campaigns</p>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Perangkat WA Aktif</p>
+            <p className="stat-label">Active WA Devices</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect x="6" y="2" width="12" height="20" rx="2.5" />
@@ -203,15 +203,15 @@ export function OverviewPanel({
               </span>
             </p>
             <span className={`stat-delta ${(stats?.devices_ready ?? 0) > 0 ? 'up' : 'down'}`}>
-              {(stats?.devices_ready ?? 0) > 0 ? 'Siap kirim' : 'Offline'}
+              {(stats?.devices_ready ?? 0) > 0 ? 'Ready' : 'Offline'}
             </span>
           </div>
-          <p className="stat-meta">Mode mandiri Pure Rust multi-device</p>
+          <p className="stat-meta">Standalone Pure-Rust multi-device</p>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Webhook Forward (Tanpa Simpan)</p>
+            <p className="stat-label">Webhook Forward (Zero-Store)</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -222,8 +222,8 @@ export function OverviewPanel({
             <p className="stat-value">{stats?.webhook_forwarded_today ?? 0}</p>
             <span className={`stat-delta ${(stats?.webhook_failed_today ?? 0) > 0 ? 'down' : 'up'}`}>
               {(stats?.webhook_failed_today ?? 0) > 0
-                ? `${stats?.webhook_failed_today} gagal`
-                : 'Pass-through normal'}
+                ? `${stats?.webhook_failed_today} failed`
+                : 'Pass-through healthy'}
             </span>
           </div>
           <p className="stat-meta">
@@ -233,35 +233,35 @@ export function OverviewPanel({
               style={{ padding: '0.1rem 0.5rem', minBlockSize: '24px' }}
               onClick={() => onNavigate('devices')}
             >
-              Atur webhook perangkat &rarr;
+              Configure device webhooks &rarr;
             </button>
           </p>
         </article>
       </section>
 
-      {/* Finexy-style 2-Column Charts Row */}
-      <section className="charts-grid" aria-label="Grafik aktivitas pengiriman">
-        {/* Left: Rounded Coral Hatch Bar Chart */}
+      {/* 2-Column Charts Row */}
+      <section className="charts-grid" aria-label="Delivery activity charts">
+        {/* Left: Rounded Bar Chart */}
         <article className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Aktivitas Pengiriman 7 Hari</h2>
-              <p className="card-subtitle">Distribusi pesan terkirim &amp; gagal per hari</p>
+              <h2 className="card-title">7-Day Delivery Activity</h2>
+              <p className="card-subtitle">Daily sent &amp; failed message distribution</p>
             </div>
             <div className="chart-legend">
               <span className="chart-legend-item">
                 <span className="legend-dot" style={{ background: 'var(--accent)' }} />
-                Terkirim
+                Sent
               </span>
               <span className="chart-legend-item">
                 <span className="legend-dot" style={{ background: 'var(--sunset-orange)' }} />
-                Gagal/Skip
+                Failed/Skipped
               </span>
             </div>
           </div>
 
           <div className="chart-svg-wrap">
-            <svg viewBox="0 0 560 225" width="100%" height="225" role="img" aria-label="Grafik pengiriman 7 hari terakhir">
+            <svg viewBox="0 0 560 225" width="100%" height="225" role="img" aria-label="7-day delivery chart">
               <defs>
                 <pattern
                   id={`${stripeId}-wave`}
@@ -392,20 +392,20 @@ export function OverviewPanel({
         <article className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Kuota Perangkat Hari Ini</h2>
-              <p className="card-subtitle">Pemakaian vs batas harian tiap nomor WA</p>
+              <h2 className="card-title">Today&apos;s Device Quotas</h2>
+              <p className="card-subtitle">Usage vs. daily limit per WA number</p>
             </div>
             <div className="chart-legend">
               <span className="chart-legend-item">
                 <span className="legend-dot" style={{ background: 'linear-gradient(135deg, var(--accent), var(--accent-wave))' }} />
-                Terpakai
+                Used
               </span>
               <span className="chart-legend-item">
                 <span
                   className="legend-dot"
                   style={{ background: 'var(--surface-hover)', border: '1px solid var(--border-strong)' }}
                 />
-                Kapasitas
+                Capacity
               </span>
             </div>
           </div>
@@ -413,14 +413,14 @@ export function OverviewPanel({
           {devices.length === 0 ? (
             <div style={{ paddingBlock: '2rem', textAlign: 'center' }}>
               <p style={{ color: 'var(--text-muted)', marginBottom: '0.85rem' }}>
-                Belum ada akun WhatsApp yang ditautkan.
+                No WhatsApp accounts linked yet.
               </p>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => onNavigate('devices')}
               >
-                + Tambah Perangkat WA
+                + Add WA Device
               </button>
             </div>
           ) : (
@@ -486,10 +486,10 @@ export function OverviewPanel({
         <div className="card-header">
           <div>
             <h2 id={tableCaptionId} className="card-title">
-              Antrian Pengiriman Aktif
+              Active Outbound Queue
             </h2>
             <p className="card-subtitle">
-              Pesan yang menunggu jeda anti-ban (isi teks tidak disimpan dan dihapus otomatis setelah terkirim)
+              Messages waiting for anti-ban delay (message body is never stored and is deleted automatically after delivery)
             </p>
           </div>
           <button
@@ -497,13 +497,13 @@ export function OverviewPanel({
             className="btn btn-sm"
             onClick={() => onNavigate('queue')}
           >
-            Kelola Antrian &rarr;
+            Manage Queue &rarr;
           </button>
         </div>
 
         {messages.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', margin: '0.5rem 0' }}>
-            Tidak ada antrian aktif — seluruh pengiriman selesai tanpa menyisakan riwayat pesan.
+            No active queue items — all deliveries completed with zero message history retained.
           </p>
         ) : (
           <div
@@ -517,21 +517,21 @@ export function OverviewPanel({
               style={
                 {
                   '--col-2': '"Status"',
-                  '--col-3': '"Tipe"',
+                  '--col-3': '"Type"',
                   '--col-4': '"Device"',
-                  '--col-5': '"Waktu"',
-                  '--col-6': '"Aksi"',
+                  '--col-5': '"Time"',
+                  '--col-6': '"Action"',
                 } as React.CSSProperties
               }
             >
               <thead>
                 <tr>
-                  <th style={{ inlineSize: '180px' }}>Tujuan</th>
+                  <th style={{ inlineSize: '180px' }}>Recipient</th>
                   <th style={{ inlineSize: '125px' }}>Status</th>
-                  <th style={{ inlineSize: '110px' }}>Tipe</th>
-                  <th style={{ inlineSize: '150px' }}>Perangkat</th>
-                  <th style={{ inlineSize: '175px' }}>Waktu</th>
-                  <th style={{ inlineSize: '95px' }}>Detail</th>
+                  <th style={{ inlineSize: '110px' }}>Type</th>
+                  <th style={{ inlineSize: '150px' }}>Device</th>
+                  <th style={{ inlineSize: '175px' }}>Time</th>
+                  <th style={{ inlineSize: '95px' }}>Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -558,7 +558,7 @@ export function OverviewPanel({
                         className="btn btn-sm"
                         onClick={() => setSelectedMsg(m)}
                       >
-                        Detail
+                        Details
                       </button>
                     </td>
                   </tr>

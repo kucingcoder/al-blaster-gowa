@@ -60,14 +60,14 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
   return (
     <dialog ref={dialogRef} aria-labelledby={titleId} {...({ closedby: 'any' } as Record<string, string>)}>
       <div className="dialog-header">
-        <h1 id={titleId}>Detail Pesan #{message?.id ?? ''}</h1>
+        <h1 id={titleId}>Message Details #{message?.id ?? ''}</h1>
         <button
           type="button"
           className="btn btn-sm"
           autoFocus
           onClick={() => dialogRef.current?.close()}
         >
-          Tutup
+          Close
         </button>
       </div>
 
@@ -75,20 +75,20 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
         <div className="dialog-body form-stack">
           <div className="form-grid">
             <div>
-              <strong>Penerima</strong>
+              <strong>Recipient</strong>
               <div className="mono">{message.recipient}</div>
             </div>
             <div>
-              <strong>Status &amp; Prioritas</strong>
+              <strong>Status &amp; Priority</strong>
               <div>
                 {statusLabel(message.status)} · {priorityLabel(message.priority)} ({message.priority})
               </div>
             </div>
             <div>
-              <strong>Perangkat</strong>
+              <strong>Device</strong>
               <div className="mono">
                 {message.device_id_used || message.requested_device_id || 'Default'}
-                {message.auto_failover ? ' (Failover otomatis aktif)' : ' (Tetap di nomor ini)'}
+                {message.auto_failover ? ' (Auto-failover enabled)' : ' (Pinned to this device)'}
               </div>
             </div>
             <div>
@@ -96,22 +96,22 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
               <div className="mono">{message.gowa_message_id || '—'}</div>
             </div>
             <div>
-              <strong>Dibuat</strong>
+              <strong>Created</strong>
               <div>{formatTimestamp(message.created_at)}</div>
             </div>
             <div>
-              <strong>Terkirim</strong>
+              <strong>Sent</strong>
               <div>{formatTimestamp(message.sent_at)}</div>
             </div>
           </div>
 
           <div className="status-pill neutral" style={{ justifyContent: 'flex-start' }}>
-            Mode Pass-Through Aktif: isi pesan dan variabel tidak disimpan atau ditampilkan di dashboard, dan antrian dihapus otomatis setelah selesai.
+            Pass-Through Mode Active: message body and variables are never stored or displayed in the dashboard, and queue items are deleted automatically upon completion.
           </div>
 
           {message.last_error ? (
             <div>
-              <strong>Error Terakhir (Percobaan {message.attempts}/{message.max_attempts})</strong>
+              <strong>Last Error (Attempt {message.attempts}/{message.max_attempts})</strong>
               <div className="status-pill danger">{message.last_error}</div>
             </div>
           ) : null}

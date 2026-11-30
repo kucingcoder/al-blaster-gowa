@@ -27,7 +27,7 @@ pub async fn init_pool(config: &AppConfig) -> AppResult<SqlitePool> {
     sqlx::migrate!("./migrations")
         .run(&pool)
         .await
-        .map_err(|e| crate::error::AppError::Internal(format!("Migrasi database gagal: {e}")))?;
+        .map_err(|e| crate::error::AppError::Internal(format!("Database migration failed: {e}")))?;
     ensure_initial_settings(&pool, config).await?;
     recover_stuck_processing(&pool).await?;
 

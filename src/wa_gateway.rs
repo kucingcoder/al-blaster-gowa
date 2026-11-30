@@ -40,10 +40,10 @@ pub enum WaSendError {
 impl std::fmt::Display for WaSendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            WaSendError::DeviceDisconnected(m) => write!(f, "Perangkat terputus/logout: {m}"),
+            WaSendError::DeviceDisconnected(m) => write!(f, "Device disconnected/logged out: {m}"),
             WaSendError::RateLimitedOrTimelock(m) => write!(f, "Rate limit / timelock: {m}"),
-            WaSendError::InvalidPayload(m) => write!(f, "Payload/tujuan tidak valid: {m}"),
-            WaSendError::Transient(m) => write!(f, "Gangguan sementara WhatsApp: {m}"),
+            WaSendError::InvalidPayload(m) => write!(f, "Invalid payload/recipient: {m}"),
+            WaSendError::Transient(m) => write!(f, "Temporary WhatsApp error: {m}"),
         }
     }
 }
@@ -128,7 +128,7 @@ impl NativeWaGateway {
     pub async fn bootstrap_existing_sessions(&self) {
         if let Err(err) = tokio::fs::create_dir_all(&self.sessions_dir).await {
             error!(
-                "Gagal membuat direktori session WhatsApp {}: {err}",
+                "Failed to create WhatsApp sessions directory {}: {err}",
                 self.sessions_dir.display()
             );
             return;
@@ -137,7 +137,7 @@ impl NativeWaGateway {
         let devices = match db::list_devices(&self.pool).await {
             Ok(d) => d,
             Err(err) => {
-                error!("Gagal membaca daftar perangkat saat startup: {err}");
+                error!("Failed to read device list at startup: {err}");
                 return;
             }
         };
@@ -146,7 +146,7 @@ impl NativeWaGateway {
             let session_db = self.session_db_path(&dev.id);
             if dev.enabled && session_db.is_file() {
                 if let Err(err) = self.start_session(&dev.id, None).await {
-                    warn!("Gagal auto-start session perangkat {}: {err}", dev.id);
+                    warn!("Failed to auto-start device session {}: {err}", dev.id);
                 }
             } else if dev.gowa_state != "disconnected" {
                 let now = Utc::now().to_rfc3339();
@@ -195,7 +195,7 @@ impl NativeWaGateway {
         let guard = self.sessions.read().await;
         let session = guard.get(device_id).ok_or_else(|| {
             WaSendError::DeviceDisconnected(format!(
-                "Sesi perangkat '{device_id}' belum aktif — silakan hubungkan di menu Perangkat WA"
+                "Device session '{device_id}' is not active — please connect it in WA Devices"
             ))
         })?;
         Ok(Arc::clone(&session.client))
@@ -231,7 +231,7 @@ impl WaGateway for NativeWaGateway {
         let client = self.get_active_client(device_id).await?;
         if !client.is_connected() || !client.is_logged_in() {
             return Err(WaSendError::DeviceDisconnected(
-                "Perangkat belum terhubung ke WhatsApp".to_string(),
+                "Device is not connected to WhatsApp".to_string(),
             ));
         }
 
@@ -244,7 +244,7 @@ impl WaGateway for NativeWaGateway {
             .contacts()
             .is_on_whatsapp(&[jid])
             .await
-            .map_err(|e| WaSendError::Transient(format!("Gagal cek nomor WhatsApp: {e}")))?;
+            .map_err(|e| WaSendError::Transient(format!("Failed to check WhatsApp number: {e}")))?;
         Ok(results.first().map(|r| r.is_registered).unwrap_or(true))
     }
 
@@ -276,7 +276,7 @@ impl WaGateway for NativeWaGateway {
         let client = self.get_active_client(device_id).await?;
         if !client.is_connected() || !client.is_logged_in() {
             return Err(WaSendError::DeviceDisconnected(
-                "Perangkat belum login atau sedang terputus".to_string(),
+                "Device is not logged in or is currently disconnected".to_string(),
             ));
         }
 
@@ -285,14 +285,14 @@ impl WaGateway for NativeWaGateway {
             "image" => {
                 if media_url.trim().is_empty() {
                     return Err(WaSendError::InvalidPayload(
-                        "media_url wajib diisi untuk pesan gambar".to_string(),
+                        "media_url is required for image messages".to_string(),
                     ));
                 }
                 let (bytes, mime, _) = download_media(&self.http, media_url.trim(), "image/jpeg").await?;
                 let uploaded = client
                     .upload(bytes, MediaType::Image, UploadOptions::default())
                     .await
-                    .map_err(|e| WaSendError::Transient(format!("Upload gambar ke WhatsApp gagal: {e}")))?;
+                    .map_err(|e| WaSendError::Transient(format!("Failed to upload image to WhatsApp: {e}")))?;
                 media::image_message(
                     uploaded,
                     ImageOptions {
@@ -305,7 +305,7 @@ impl WaGateway for NativeWaGateway {
             "file" => {
                 if media_url.trim().is_empty() {
                     return Err(WaSendError::InvalidPayload(
-                        "media_url wajib diisi untuk pesan dokumen/file".to_string(),
+                        "media_url is required for document/file messages".to_string(),
                     ));
                 }
                 let (bytes, mime, filename) =
@@ -313,7 +313,7 @@ impl WaGateway for NativeWaGateway {
                 let uploaded = client
                     .upload(bytes, MediaType::Document, UploadOptions::default())
                     .await
-                    .map_err(|e| WaSendError::Transient(format!("Upload dokumen ke WhatsApp gagal: {e}")))?;
+                    .map_err(|e| WaSendError::Transient(format!("Failed to upload document to WhatsApp: {e}")))?;
                 media::document_message(
                     uploaded,
                     DocumentOptions {
@@ -379,23 +379,23 @@ impl WaGateway for NativeWaGateway {
     ) -> Result<(), String> {
         let device_id = device_id.trim().to_string();
         if device_id.is_empty() {
-            return Err("device_id tidak boleh kosong".to_string());
+            return Err("device_id cannot be empty".to_string());
         }
 
         tokio::fs::create_dir_all(&self.sessions_dir)
             .await
-            .map_err(|e| format!("Gagal membuat folder sessions: {e}"))?;
+            .map_err(|e| format!("Failed to create sessions directory: {e}"))?;
 
         self.stop_existing_session(&device_id).await;
 
         let db_path = self.session_db_path(&device_id);
         let db_path_str = db_path
             .to_str()
-            .ok_or_else(|| "Path file session tidak valid UTF-8".to_string())?;
+            .ok_or_else(|| "Session file path is not valid UTF-8".to_string())?;
 
         let raw_store = SqliteStore::new(db_path_str)
             .await
-            .map_err(|e| format!("Gagal membuka session store SQLite untuk '{device_id}': {e}"))?;
+            .map_err(|e| format!("Failed to open SQLite session store for '{device_id}': {e}"))?;
         // Remove any legacy stored sent/pending protocol message payloads while preserving Signal credentials.
         {
             use whatsapp_rust::wacore::store::traits::ProtocolStore as _;
@@ -507,7 +507,7 @@ impl WaGateway for NativeWaGateway {
         let bot = builder
             .build()
             .await
-            .map_err(|e| format!("Gagal membangun client WhatsApp untuk '{device_id}': {e}"))?;
+            .map_err(|e| format!("Failed to build WhatsApp client for '{device_id}': {e}"))?;
 
         let client = bot.client();
         let handle = bot.spawn();
@@ -521,7 +521,7 @@ impl WaGateway for NativeWaGateway {
             prev.handle.abort();
         }
 
-        info!("Session WhatsApp '{device_id}' dimulai");
+        info!("WhatsApp session '{device_id}' started");
         Ok(())
     }
 
@@ -533,7 +533,7 @@ impl WaGateway for NativeWaGateway {
     ) -> Result<String, String> {
         let clean_phone = sanitize_pair_phone(phone);
         if clean_phone.len() < 7 {
-            return Err("Nomor WhatsApp tidak valid untuk pairing code".to_string());
+            return Err("Invalid WhatsApp phone number for pairing code".to_string());
         }
 
         let maybe_client = {
@@ -547,7 +547,7 @@ impl WaGateway for NativeWaGateway {
         };
 
         if client.is_logged_in() {
-            return Err("Perangkat ini sudah terhubung ke WhatsApp".to_string());
+            return Err("This device is already connected to WhatsApp".to_string());
         }
 
         let _ = client.cancel_pair_code().await;
@@ -561,7 +561,7 @@ impl WaGateway for NativeWaGateway {
         let code = client
             .pair_with_code(opts)
             .await
-            .map_err(|e| format!("Gagal meminta pairing code: {e}"))?;
+            .map_err(|e| format!("Failed to request pairing code: {e}"))?;
 
         Ok(code)
     }
@@ -627,7 +627,7 @@ impl WaGateway for NativeWaGateway {
             "info",
             "whatsapp",
             Some(device_id),
-            &format!("Perangkat '{device_id}' logout & sesi direset"),
+            &format!("Device '{device_id}' logged out & session reset"),
         )
         .await;
         self.emit(LiveEvent::DevicesChanged);
@@ -656,7 +656,7 @@ impl WaGateway for NativeWaGateway {
         };
 
         futures::future::join_all(sessions.into_iter().map(|(id, mut session)| async move {
-            info!("Menutup sesi WhatsApp '{id}' dengan aman...");
+            info!("Gracefully closing WhatsApp session '{id}'...");
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 session.client.disconnect(),
@@ -760,7 +760,7 @@ impl NativeWaGateway {
                     qr_svg: existing.and_then(|s| s.qr_svg),
                     pair_code: None,
                     expires_at: None,
-                    error: Some("Pairing code kedaluwarsa — silakan minta ulang jika belum tertaut".to_string()),
+                    error: Some("Pairing code expired — please request a new one if not yet linked".to_string()),
                     updated_at: now_str,
                 })
                 .await;
@@ -781,7 +781,7 @@ impl NativeWaGateway {
                     qr_svg: None,
                     pair_code: None,
                     expires_at: None,
-                    error: Some("QR code kedaluwarsa. Klik Hubungkan untuk membuat QR baru.".to_string()),
+                    error: Some("QR code expired. Click Connect to generate a new QR code.".to_string()),
                     updated_at: now_str,
                 })
                 .await;
@@ -831,7 +831,7 @@ impl NativeWaGateway {
                     "success",
                     "whatsapp",
                     Some(device_id),
-                    &format!("Perangkat '{device_id}' berhasil tertaut ke {phone}"),
+                    &format!("Device '{device_id}' successfully linked to {phone}"),
                 )
                 .await;
                 self.emit(LiveEvent::DevicesChanged);
@@ -862,7 +862,7 @@ impl NativeWaGateway {
                     "error",
                     "whatsapp",
                     Some(device_id),
-                    &format!("Gagal menautkan perangkat '{device_id}': {}", pe.error),
+                    &format!("Failed to link device '{device_id}': {}", pe.error),
                 )
                 .await;
                 self.emit(LiveEvent::DevicesChanged);
@@ -917,7 +917,7 @@ impl NativeWaGateway {
                     "whatsapp",
                     Some(device_id),
                     &format!(
-                        "Perangkat '{device_id}' terhubung ke WhatsApp{}",
+                        "Device '{device_id}' connected to WhatsApp{}",
                         if phone.is_empty() {
                             String::new()
                         } else {
@@ -943,7 +943,7 @@ impl NativeWaGateway {
                         "warn",
                         "whatsapp",
                         Some(device_id),
-                        &format!("Koneksi WhatsApp '{device_id}' terputus: {}", disc.reason),
+                        &format!("WhatsApp connection '{device_id}' disconnected: {}", disc.reason),
                     )
                     .await;
                 }
@@ -975,7 +975,7 @@ impl NativeWaGateway {
                     "error",
                     "whatsapp",
                     Some(device_id),
-                    &format!("Perangkat '{device_id}' logout dari WhatsApp: {reason}"),
+                    &format!("Device '{device_id}' logged out from WhatsApp: {reason}"),
                 )
                 .await;
                 self.emit(LiveEvent::DevicesChanged);
@@ -997,13 +997,13 @@ impl NativeWaGateway {
                     "error",
                     "antiban",
                     Some(device_id),
-                    &format!("WhatsApp temporary ban pada '{device_id}' hingga {until}: {msg}"),
+                    &format!("WhatsApp temporary ban on '{device_id}' until {until}: {msg}"),
                 )
                 .await;
                 self.emit(LiveEvent::DevicesChanged);
             }
             Event::StreamReplaced(_) => {
-                let msg = "StreamReplaced: sesi dibuka di tempat lain".to_string();
+                let msg = "StreamReplaced: session opened elsewhere".to_string();
                 let _ = sqlx::query(
                     "UPDATE devices SET gowa_state = 'disconnected', last_error = ?, updated_at = ? WHERE id = ?",
                 )
@@ -1094,7 +1094,7 @@ impl NativeWaGateway {
                             "antiban",
                             Some(&dev_id),
                             &format!(
-                                "Perangkat '{dev_id}' terkena timelock/rate-limit (nack {code}) — jeda hingga {until_str}"
+                                "Device '{dev_id}' hit timelock/rate-limit (nack {code}) — paused until {until_str}"
                             ),
                             None,
                         )
@@ -1158,7 +1158,7 @@ fn parse_target_jid(recipient: &str) -> Result<Jid, WaSendError> {
     let trimmed = recipient.trim();
     if trimmed.is_empty() {
         return Err(WaSendError::InvalidPayload(
-            "Nomor/JID tujuan kosong".to_string(),
+            "Recipient phone/JID is empty".to_string(),
         ));
     }
     if trimmed.eq_ignore_ascii_case("status@broadcast") {
@@ -1167,7 +1167,7 @@ fn parse_target_jid(recipient: &str) -> Result<Jid, WaSendError> {
     if trimmed.contains('@') {
         return trimmed
             .parse::<Jid>()
-            .map_err(|e| WaSendError::InvalidPayload(format!("JID tujuan tidak valid '{trimmed}': {e}")));
+            .map_err(|e| WaSendError::InvalidPayload(format!("Invalid recipient JID '{trimmed}': {e}")));
     }
     Ok(Jid::pn(trimmed))
 }
@@ -1190,18 +1190,18 @@ async fn download_media(
         .get(url)
         .send()
         .await
-        .map_err(|e| WaSendError::Transient(format!("Gagal mengunduh media dari URL: {e}")))?;
+        .map_err(|e| WaSendError::Transient(format!("Failed to download media from URL: {e}")))?;
 
     let status = resp.status();
     if status.is_client_error() {
         return Err(WaSendError::InvalidPayload(format!(
-            "URL media mengembalikan HTTP {} ({url})",
+            "Media URL returned HTTP {} ({url})",
             status.as_u16()
         )));
     }
     if !status.is_success() {
         return Err(WaSendError::Transient(format!(
-            "Server media mengembalikan HTTP {}",
+            "Media server returned HTTP {}",
             status.as_u16()
         )));
     }
@@ -1231,10 +1231,10 @@ async fn download_media(
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| WaSendError::Transient(format!("Gagal membaca body media: {e}")))?;
+        .map_err(|e| WaSendError::Transient(format!("Failed to read media body: {e}")))?;
     if bytes.len() > MAX_MEDIA_BYTES {
         return Err(WaSendError::InvalidPayload(format!(
-            "Ukuran media terlalu besar ({} bytes, maks 25 MB)",
+            "Media size too large ({} bytes, max 25 MB)",
             bytes.len()
         )));
     }
@@ -1248,10 +1248,10 @@ async fn download_media(
 
 fn classify_send_error(err: SendError) -> WaSendError {
     match err {
-        SendError::NotLoggedIn => WaSendError::DeviceDisconnected("Perangkat belum login".to_string()),
+        SendError::NotLoggedIn => WaSendError::DeviceDisconnected("Device is not logged in".to_string()),
         SendError::InvalidRequest(msg) => WaSendError::InvalidPayload(msg),
         SendError::Client(ClientError::NotConnected) | SendError::Client(ClientError::NotLoggedIn) => {
-            WaSendError::DeviceDisconnected("Perangkat tidak terhubung".to_string())
+            WaSendError::DeviceDisconnected("Device is not connected".to_string())
         }
         other => {
             let msg = other.to_string();

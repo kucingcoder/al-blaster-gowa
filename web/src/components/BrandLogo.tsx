@@ -14,7 +14,7 @@ export function BrandLogo({ size = 38, decorative = true }: BrandLogoProps) {
       <source srcSet="/logo-128.webp" type="image/webp" />
       <img
         src="/logo-128.png"
-        alt={decorative ? '' : 'Logo al-blaster'}
+        alt={decorative ? '' : 'al-blaster Logo'}
         width={size}
         height={size}
         decoding="async"

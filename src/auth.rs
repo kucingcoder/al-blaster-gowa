@@ -122,7 +122,7 @@ fn verify_password_sync(password: &str, encoded: &str) -> bool {
 pub async fn hash_password(password: String) -> AppResult<String> {
     tokio::task::spawn_blocking(move || hash_password_sync(&password))
         .await
-        .map_err(|e| AppError::Internal(format!("Gagal membuat hash password: {e}")))
+        .map_err(|e| AppError::Internal(format!("Failed to hash password: {e}")))
 }
 
 /// Verify a dashboard admin password against stored PBKDF2-HMAC-SHA256 hash on a blocking thread.
@@ -132,7 +132,7 @@ pub async fn verify_password(password: String, encoded: String) -> AppResult<boo
     }
     tokio::task::spawn_blocking(move || verify_password_sync(&password, &encoded))
         .await
-        .map_err(|e| AppError::Internal(format!("Gagal verifikasi password: {e}")))
+        .map_err(|e| AppError::Internal(format!("Failed to verify password: {e}")))
 }
 
 /// Extract raw session token from `Cookie` request headers.
@@ -210,11 +210,11 @@ mod tests {
 
     #[test]
     fn pbkdf2_roundtrip_and_rfc6070_style_verification() {
-        let hash = hash_password_sync("RahasiaSuper123!");
+        let hash = hash_password_sync("SuperSecret123!");
         assert!(hash.starts_with("pbkdf2-sha256$100000$"));
-        assert!(verify_password_sync("RahasiaSuper123!", &hash));
-        assert!(!verify_password_sync("RahasiaSalah!", &hash));
-        assert!(!verify_password_sync("RahasiaSuper123!", "invalid"));
+        assert!(verify_password_sync("SuperSecret123!", &hash));
+        assert!(!verify_password_sync("WrongSecret!", &hash));
+        assert!(!verify_password_sync("SuperSecret123!", "invalid"));
     }
 
     #[test]

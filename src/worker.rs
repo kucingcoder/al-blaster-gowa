@@ -35,7 +35,7 @@ impl AppState {
     ) -> Self {
         let worker_snapshot = Arc::new(RwLock::new(WorkerSnapshot {
             state: "starting".to_string(),
-            detail: "Menginisialisasi dispatcher".to_string(),
+            detail: "Initializing dispatcher".to_string(),
             next_action_at: None,
             within_active_hours: true,
             queue_paused: false,
@@ -223,7 +223,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
         state
             .set_worker_snapshot(WorkerSnapshot {
                 state: "paused".to_string(),
-                detail: "Antrian pengiriman sedang dijeda".to_string(),
+                detail: "Send queue is paused".to_string(),
                 next_action_at: None,
                 within_active_hours: hours.is_open,
                 queue_paused: true,
@@ -272,9 +272,9 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
                 let secs = parse_utc(ts)
                     .map(|dt| (dt - now).num_seconds().clamp(1, 15) as u64)
                     .unwrap_or(5);
-                ("Menunggu jadwal kirim / waktu retry berikutnya".to_string(), secs)
+                ("Waiting for scheduled send / next retry time".to_string(), secs)
             }
-            None => ("Antrian kosong — siap menerima pesan".to_string(), 15),
+            None => ("Queue is empty — ready to accept messages".to_string(), 15),
         };
 
         state
@@ -312,7 +312,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
             .set_worker_snapshot(WorkerSnapshot {
                 state: "outside_active_hours".to_string(),
                 detail: format!(
-                    "Di luar jam kirim aktif ({}-{} {})",
+                    "Outside active sending hours ({}-{} {})",
                     settings.active_hour_start, settings.active_hour_end, settings.timezone
                 ),
                 next_action_at: next_open_str,
@@ -339,7 +339,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
                     "antiban",
                     Some(&device.id),
                     &format!(
-                        "Auto-failover pesan #{} dialihkan ke {} karena {}",
+                        "Auto-failover: message #{} routed to {} because {}",
                         msg.id, device.label, reason
                     ),
                     None,
@@ -473,10 +473,10 @@ fn device_issue_reason(
     now: DateTime<Utc>,
 ) -> Option<&'static str> {
     if !dev.enabled {
-        return Some("dinonaktifkan");
+        return Some("is disabled");
     }
     if dev.gowa_state == "disconnected" {
-        return Some("terputus/belum tersambung ke WhatsApp");
+        return Some("is disconnected / not connected to WhatsApp");
     }
     if dev
         .timelock_until
@@ -484,16 +484,16 @@ fn device_issue_reason(
         .and_then(parse_utc)
         .is_some_and(|dt| dt > now)
     {
-        return Some("terkena timelock/rate-limit");
+        return Some("hit timelock/rate-limit");
     }
     if is_error_cooldown_active(dev, settings, now) {
-        return Some("auto-cooldown akibat error beruntun");
+        return Some("entered auto-cooldown due to consecutive errors");
     }
     let cap = dev
         .daily_limit_override
         .unwrap_or(settings.daily_limit_per_device);
     if cap > 0 && dev.sent_today >= cap {
-        return Some("kuota harian habis");
+        return Some("daily quota is exhausted");
     }
     None
 }
@@ -590,7 +590,7 @@ fn pick_message_and_device(
                 return Some((
                     msg.clone(),
                     fallback_dev.clone(),
-                    Some(format!("perangkat '{target_spec}' tidak ditemukan")),
+                    Some(format!("device '{target_spec}' was not found")),
                 ));
             }
         }
@@ -609,7 +609,7 @@ fn diagnose_device_wait(
     if ordered.is_empty() {
         return (
             "no_healthy_device".to_string(),
-            "Belum ada perangkat WhatsApp yang ditambahkan/aktif".to_string(),
+            "No WhatsApp devices added/enabled yet".to_string(),
             None,
             10,
         );
@@ -626,13 +626,13 @@ fn diagnose_device_wait(
                 {
                     let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
                     let kind = if is_error_cooldown_active(primary, settings, now) {
-                        "auto-cooldown error"
+                        "error auto-cooldown"
                     } else {
-                        "jeda batch cooldown anti-ban"
+                        "anti-ban batch cooldown"
                     };
                     return (
                         "cooldown".to_string(),
-                        format!("Perangkat {} sedang dalam {}", primary.label, kind),
+                        format!("Device {} is in {}", primary.label, kind),
                         Some(dt.to_rfc3339()),
                         secs,
                     );
@@ -647,7 +647,7 @@ fn diagnose_device_wait(
                     let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
                     return (
                         "cooldown".to_string(),
-                        format!("Perangkat {} dalam jeda pengamanan timelock", primary.label),
+                        format!("Device {} is in timelock safety cooldown", primary.label),
                         Some(dt.to_rfc3339()),
                         secs,
                     );
@@ -659,7 +659,7 @@ fn diagnose_device_wait(
                 if cap > 0 && primary.sent_today >= cap {
                     return (
                         "daily_cap_reached".to_string(),
-                        format!("Batas kuota harian perangkat {} telah tercapai", primary.label),
+                        format!("Daily quota reached for device {}", primary.label),
                         None,
                         30,
                     );
@@ -668,7 +668,7 @@ fn diagnose_device_wait(
                 if !primary.enabled {
                     return (
                         "no_healthy_device".to_string(),
-                        format!("Perangkat tujuan {} sedang dinonaktifkan", primary.label),
+                        format!("Target device {} is currently disabled", primary.label),
                         None,
                         10,
                     );
@@ -677,7 +677,7 @@ fn diagnose_device_wait(
                 if primary.gowa_state == "disconnected" {
                     return (
                         "no_healthy_device".to_string(),
-                        format!("Perangkat {} belum tersambung / terputus dari WhatsApp", primary.label),
+                        format!("Device {} is disconnected from WhatsApp", primary.label),
                         None,
                         10,
                     );
@@ -696,7 +696,7 @@ fn diagnose_device_wait(
             if let Some(spec) = missing_spec {
                 return (
                     "no_healthy_device".to_string(),
-                    format!("Perangkat target '{spec}' tidak ditemukan di daftar perangkat"),
+                    format!("Target device '{spec}' not found in device list"),
                     None,
                     10,
                 );
@@ -708,7 +708,7 @@ fn diagnose_device_wait(
     if enabled.is_empty() {
         return (
             "no_healthy_device".to_string(),
-            "Belum ada perangkat WhatsApp yang ditambahkan/aktif".to_string(),
+            "No WhatsApp devices added/enabled yet".to_string(),
             None,
             10,
         );
@@ -724,7 +724,7 @@ fn diagnose_device_wait(
         let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
         return (
             "cooldown".to_string(),
-            "Perangkat sedang dalam jeda cooldown anti-ban".to_string(),
+            "Devices are in anti-ban cooldown".to_string(),
             Some(dt.to_rfc3339()),
             secs,
         );
@@ -740,7 +740,7 @@ fn diagnose_device_wait(
         let secs = (dt - now).num_seconds().clamp(1, 20) as u64;
         return (
             "cooldown".to_string(),
-            "Perangkat dalam jeda pengamanan timelock".to_string(),
+            "Devices are in timelock safety cooldown".to_string(),
             Some(dt.to_rfc3339()),
             secs,
         );
@@ -756,7 +756,7 @@ fn diagnose_device_wait(
     if all_capped {
         return (
             "daily_cap_reached".to_string(),
-            "Batas kuota harian seluruh perangkat telah tercapai".to_string(),
+            "Daily quota reached across all devices".to_string(),
             None,
             30,
         );
@@ -764,7 +764,7 @@ fn diagnose_device_wait(
 
     (
         "no_healthy_device".to_string(),
-        "Semua perangkat aktif sedang terputus dari WhatsApp".to_string(),
+        "All enabled devices are currently disconnected from WhatsApp".to_string(),
         None,
         10,
     )
@@ -812,7 +812,7 @@ async fn process_selected_job(
             .set_worker_snapshot(WorkerSnapshot {
                 state: "waiting_delay".to_string(),
                 detail: format!(
-                    "Jeda anti-ban {:.1} dtk sebelum kirim ke {}",
+                    "Anti-ban delay {:.1}s before sending to {}",
                     (remaining_ms as f64) / 1000.0,
                     msg.recipient
                 ),
@@ -871,7 +871,7 @@ async fn process_selected_job(
     state
         .set_worker_snapshot(WorkerSnapshot {
             state: "sending".to_string(),
-            detail: format!("Mengirim pesan #{} ke {} via {}", msg.id, msg.recipient, device.label),
+            detail: format!("Sending message #{} to {} via {}", msg.id, msg.recipient, device.label),
             next_action_at: None,
             within_active_hours: true,
             queue_paused: false,
@@ -901,7 +901,7 @@ async fn process_selected_job(
                     "warn",
                     "antiban",
                     Some(&device.id),
-                    &format!("Pesan #{} dilewati: {} tidak terdaftar di WhatsApp", msg.id, msg.recipient),
+                    &format!("Message #{} skipped: {} is not registered on WhatsApp", msg.id, msg.recipient),
                     None,
                 )
                 .await;
@@ -972,7 +972,7 @@ async fn process_selected_job(
                         "antiban",
                         Some(&device.id),
                         &format!(
-                            "Batch cooldown aktif untuk {} ({} pesan terkirim, istirahat {} detik)",
+                            "Batch cooldown active for {} ({} messages sent, resting {}s)",
                             device.label, next_batch_count, cd_sec
                         ),
                         None,
@@ -1085,7 +1085,7 @@ async fn handle_send_error(
                     "antiban",
                     Some(&device.id),
                     &format!(
-                        "Device {} terkena rate limit/timelock — jeda pengamanan 15 menit",
+                        "Device {} hit rate limit/timelock — 15-minute safety cooldown",
                         device.label
                     ),
                     None,
@@ -1136,7 +1136,7 @@ async fn handle_send_error(
                     "error",
                     "whatsapp",
                     Some(&device.id),
-                    &format!("Device {} terputus dari WhatsApp: {}", device.label, err_msg),
+                    &format!("Device {} disconnected from WhatsApp: {}", device.label, err_msg),
                     None,
                 )
                 .await;
@@ -1157,7 +1157,7 @@ async fn handle_send_error(
                     "error",
                     "worker",
                     Some(&device.id),
-                    &format!("Pesan #{} ke {} gagal permanen: {}", msg.id, msg.recipient, err_msg),
+                    &format!("Message #{} to {} permanently failed: {}", msg.id, msg.recipient, err_msg),
                     None,
                 )
                 .await;
@@ -1200,7 +1200,7 @@ async fn handle_send_error(
                         "antiban",
                         Some(&device.id),
                         &format!(
-                            "Auto-cooldown 5 menit untuk {} setelah {} error beruntun",
+                            "Auto-cooldown 5 minutes for {} after {} consecutive errors",
                             device.label, new_err_count
                         ),
                         None,
@@ -1242,7 +1242,7 @@ async fn handle_send_error(
                         "worker",
                         Some(&device.id),
                         &format!(
-                            "Pesan #{} gagal (percobaan {}/{}), retry dalam {} dtk",
+                            "Message #{} failed (attempt {}/{}), retrying in {}s",
                             msg.id, current_attempts, msg.max_attempts, wait_sec
                         ),
                         None,
@@ -1265,7 +1265,7 @@ async fn handle_send_error(
                         "worker",
                         Some(&device.id),
                         &format!(
-                            "Pesan #{} ke {} gagal setelah {} percobaan: {}",
+                            "Message #{} to {} failed after {} attempts: {}",
                             msg.id, msg.recipient, current_attempts, err_msg
                         ),
                         None,
@@ -1492,14 +1492,14 @@ mod tests {
         assert_eq!(devs.len(), 2);
 
         let now = Utc::now().to_rfc3339();
-        for (i, name) in ["Andi", "Budi", "Citra"].iter().enumerate() {
+        for (i, name) in ["Alice", "Bob", "Carol"].iter().enumerate() {
             let vars = json!({ "name": name }).to_string();
             sqlx::query(
                 r#"
                 INSERT INTO messages (
                     uuid, recipient, raw_recipient, message_type, template_text,
                     variables_json, priority, status, max_attempts, created_at, updated_at
-                ) VALUES (?, ?, ?, 'text', '{Halo|Hai} {{name}}', ?, 0, 'queued', 3, ?, ?)
+                ) VALUES (?, ?, ?, 'text', '{Hello|Hi} {{name}}', ?, 0, 'queued', 3, ?, ?)
                 "#,
             )
             .bind(format!("uuid-{i}"))
@@ -1544,7 +1544,7 @@ mod tests {
         assert_eq!(recorded.len(), 3);
         assert!(recorded.iter().all(|(d, _, _)| d == "dev-a"));
         for (_, _, text) in recorded.iter() {
-            assert!(text.starts_with("Halo ") || text.starts_with("Hai "));
+            assert!(text.starts_with("Hello ") || text.starts_with("Hi "));
             assert!(!text.contains('|'));
             assert!(!text.contains("{{"));
         }
@@ -1575,7 +1575,7 @@ mod tests {
                 uuid, recipient, raw_recipient, message_type, template_text,
                 variables_json, priority, requested_device_id, auto_failover,
                 status, max_attempts, created_at, updated_at
-            ) VALUES ('uuid-fo', '628123456789', '08123456789', 'text', 'Halo failover', '{}', 0, 'dev-a', 1, 'queued', 3, ?, ?)
+            ) VALUES ('uuid-fo', '628123456789', '08123456789', 'text', 'Hello failover', '{}', 0, 'dev-a', 1, 'queued', 3, ?, ?)
             "#,
         )
         .bind(&now)

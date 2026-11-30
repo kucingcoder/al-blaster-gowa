@@ -91,10 +91,10 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         max_retries: Number(maxRetries),
         auto_pause_error_threshold: Number(autoPauseThreshold),
       });
-      notify('success', 'Pengaturan disimpan', 'Semua konfigurasi tersimpan permanen di database.');
+      notify('success', 'Settings saved', 'All configuration changes are persisted to SQLite.');
       onSaved();
     } catch (err) {
-      notify('error', 'Gagal menyimpan pengaturan', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to save settings', err instanceof Error ? err.message : undefined);
     } finally {
       setSaving(false);
     }
@@ -107,11 +107,11 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
       return;
     }
     if (newPassword.length < 6) {
-      notify('error', 'Password baru minimal 6 karakter');
+      notify('error', 'New password must be at least 6 characters');
       return;
     }
     if (newPassword !== confirmNewPassword) {
-      notify('error', 'Konfirmasi password baru tidak sama');
+      notify('error', 'Password confirmation does not match');
       return;
     }
 
@@ -124,10 +124,10 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
-      notify('success', 'Password dashboard diperbarui');
+      notify('success', 'Dashboard password updated');
       onSaved();
     } catch (err) {
-      notify('error', 'Gagal mengubah password', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to update password', err instanceof Error ? err.message : undefined);
     } finally {
       setSavingPwd(false);
     }
@@ -137,9 +137,9 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     <div className="form-stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Pengaturan Gateway &amp; Anti-Ban</h1>
+          <h1 className="page-title">Gateway &amp; Anti-Ban Settings</h1>
           <p className="page-subtitle">
-            Seluruh konfigurasi dikelola penuh dari website dan tersimpan di SQLite — tanpa perlu menyentuh file <code>.env</code>.
+            All configuration is managed in the Web Dashboard and persisted in SQLite — no need to edit <code>.env</code> files.
           </p>
         </div>
       </div>
@@ -148,14 +148,14 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         <div className="form-stack">
           <section className="card form-stack">
             <div>
-              <h2 className="card-title">Gateway WhatsApp &amp; Identitas</h2>
-              <p className="card-subtitle">Identitas perangkat di WhatsApp HP dan pengirim bawaan.</p>
+              <h2 className="card-title">WhatsApp Gateway &amp; Identity</h2>
+              <p className="card-subtitle">Device display name in WhatsApp mobile and default sender routing.</p>
             </div>
 
             <div className="field">
-              <label htmlFor="st-wa-name">Nama Perangkat Gateway di WhatsApp HP</label>
+              <label htmlFor="st-wa-name">Gateway Device Name in WhatsApp Mobile</label>
               <span className="hint">
-                Ditampilkan pada daftar <em>Perangkat Tertaut</em> saat QR / Pairing Code berikutnya.
+                Shown under <em>Linked Devices</em> on future QR / Pairing Code links.
               </span>
               <input
                 id="st-wa-name"
@@ -169,9 +169,9 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="st-dev-id">Default Device ID / Nomor Pengirim (opsional)</label>
+                <label htmlFor="st-dev-id">Default Device ID / Sender Number (optional)</label>
                 <span className="hint">
-                  ID perangkat atau nomor WA (628xx/08xx) default bila request API tidak memilih device.
+                  Default device ID or WA phone number when an API request omits <code>device_id</code>.
                 </span>
                 <input
                   id="st-dev-id"
@@ -184,8 +184,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                 />
               </div>
               <div className="field">
-                <label htmlFor="st-cc">Kode Negara Default</label>
-                <span className="hint">Untuk konversi 08xx menjadi 628xx</span>
+                <label htmlFor="st-cc">Default Country Code</label>
+                <span className="hint">Used to normalize local numbers starting with 0 (e.g. 1, 44, 62)</span>
                 <input
                   id="st-cc"
                   type="text"
@@ -198,8 +198,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
             </div>
 
             <div className="field">
-              <label htmlFor="st-wh-to">Timeout Pengiriman Webhook (detik)</label>
-              <span className="hint">Batas tunggu HTTP POST webhook pesan masuk (3–60 detik)</span>
+              <label htmlFor="st-wh-to">Webhook Delivery Timeout (seconds)</label>
+              <span className="hint">HTTP POST timeout for incoming webhook forwarding (3–60 seconds)</span>
               <input
                 id="st-wh-to"
                 type="number"
@@ -214,13 +214,13 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
           <section className="card form-stack">
             <div>
-              <h2 className="card-title">Akses REST API Multi-Key</h2>
+              <h2 className="card-title">Multi-Key REST API Access</h2>
               <p className="card-subtitle">
-                Kunci API sekarang dikelola di menu <strong>API Keys</strong> (mendukung banyak kunci dengan hak akses penuh atau terbatas per akun WA).
+                API keys are managed under <strong>API Keys</strong> (supporting multiple full-access or device-scoped tokens).
               </p>
             </div>
             <p className="hint" style={{ margin: 0 }}>
-              API Key hanya berlaku untuk autentikasi REST API (<code>X-API-Key</code> / <code>Authorization: Bearer</code>) dan tidak dapat digunakan untuk login Dashboard Web.
+              API Keys only authenticate REST API calls (<code>X-API-Key</code> / <code>Authorization: Bearer</code>) and cannot be used to sign into the Web Dashboard.
             </p>
           </section>
         </div>
@@ -228,12 +228,12 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         <section className="card form-stack">
           <div>
             <h2 className="card-title">Smart Anti-Ban Engine</h2>
-            <p className="card-subtitle">Atur ritme pengiriman agar menyerupai perilaku manusia.</p>
+            <p className="card-subtitle">Shape outbound pacing to mimic natural human messaging behavior.</p>
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="st-dmin">Jeda Minimal Antar Pesan (ms)</label>
+              <label htmlFor="st-dmin">Min Delay Between Messages (ms)</label>
               <input
                 id="st-dmin"
                 type="number"
@@ -244,7 +244,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="st-dmax">Jeda Maksimal Antar Pesan (ms)</label>
+              <label htmlFor="st-dmax">Max Delay Between Messages (ms)</label>
               <input
                 id="st-dmax"
                 type="number"
@@ -255,7 +255,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="st-bsize">Ukuran Batch (pesan sebelum jeda)</label>
+              <label htmlFor="st-bsize">Batch Size (messages before cooldown)</label>
               <input
                 id="st-bsize"
                 type="number"
@@ -266,7 +266,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="st-cap">Kuota Harian per Perangkat (0 = bebas)</label>
+              <label htmlFor="st-cap">Daily Quota per Device (0 = unlimited)</label>
               <input
                 id="st-cap"
                 type="number"
@@ -277,7 +277,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="st-cdmin">Cooldown Batch Min (detik)</label>
+              <label htmlFor="st-cdmin">Min Batch Cooldown (seconds)</label>
               <input
                 id="st-cdmin"
                 type="number"
@@ -288,7 +288,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="st-cdmax">Cooldown Batch Max (detik)</label>
+              <label htmlFor="st-cdmax">Max Batch Cooldown (seconds)</label>
               <input
                 id="st-cdmax"
                 type="number"
@@ -301,7 +301,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
           </div>
 
           <fieldset className="form-stack">
-            <legend>Jam Kirim Aktif &amp; Zona Waktu</legend>
+            <legend>Active Sending Hours &amp; Timezone</legend>
             <div className="checkbox-row">
               <input
                 id="st-ah-en"
@@ -309,12 +309,12 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                 checked={activeHours}
                 onChange={(e) => setActiveHours(e.target.checked)}
               />
-              <label htmlFor="st-ah-en">Batasi pengiriman massal hanya di jam aktif</label>
+              <label htmlFor="st-ah-en">Restrict bulk campaigns to active sending hours</label>
             </div>
 
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="st-hstart">Jam Mulai</label>
+                <label htmlFor="st-hstart">Start Time</label>
                 <input
                   id="st-hstart"
                   type="time"
@@ -323,7 +323,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                 />
               </div>
               <div className="field">
-                <label htmlFor="st-hend">Jam Selesai</label>
+                <label htmlFor="st-hend">End Time</label>
                 <input
                   id="st-hend"
                   type="time"
@@ -338,10 +338,18 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
                 >
-                  <option value="Asia/Jakarta">Asia/Jakarta (WIB)</option>
-                  <option value="Asia/Makassar">Asia/Makassar (WITA)</option>
-                  <option value="Asia/Jayapura">Asia/Jayapura (WIT)</option>
                   <option value="UTC">UTC</option>
+                  <option value="America/New_York">America/New_York (ET)</option>
+                  <option value="America/Chicago">America/Chicago (CT)</option>
+                  <option value="America/Los_Angeles">America/Los_Angeles (PT)</option>
+                  <option value="Europe/London">Europe/London (GMT/BST)</option>
+                  <option value="Europe/Berlin">Europe/Berlin (CET)</option>
+                  <option value="Asia/Dubai">Asia/Dubai (GST)</option>
+                  <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
+                  <option value="Asia/Jakarta">Asia/Jakarta (WIB)</option>
+                  <option value="Asia/Singapore">Asia/Singapore (SGT)</option>
+                  <option value="Asia/Tokyo">Asia/Tokyo (JST)</option>
+                  <option value="Australia/Sydney">Australia/Sydney (AEST)</option>
                 </select>
               </div>
             </div>
@@ -349,7 +357,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="st-retries">Max Percobaan Retry</label>
+              <label htmlFor="st-retries">Max Retry Attempts</label>
               <input
                 id="st-retries"
                 type="number"
@@ -360,7 +368,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="st-err-th">Auto-Cooldown Setelah Error Beruntun</label>
+              <label htmlFor="st-err-th">Auto-Cooldown After Consecutive Errors</label>
               <input
                 id="st-err-th"
                 type="number"
@@ -380,7 +388,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               onChange={(e) => setHighPrioBypass(e.target.checked)}
             />
             <label htmlFor="st-hp-bypass">
-              Pesan Urgent/OTP (prioritas &ge; 10) tetap dikirim di luar jam aktif
+              Allow Urgent/OTP messages (priority &ge; 10) to bypass active hours
             </label>
           </div>
 
@@ -392,7 +400,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               onChange={(e) => setSimulateTyping(e.target.checked)}
             />
             <label htmlFor="st-typing">
-              Simulasi indikator mengetik (&ldquo;typing...&rdquo;) 1–2,4 detik sebelum kirim
+              Simulate typing indicator (&ldquo;typing...&rdquo;) for 1–2.4s before sending
             </label>
           </div>
 
@@ -404,23 +412,23 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               onChange={(e) => setCheckNumber(e.target.checked)}
             />
             <label htmlFor="st-check">
-              Validasi nomor terdaftar di WhatsApp sebelum mengirim
+              Verify recipient is registered on WhatsApp before sending
             </label>
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Menyimpan...' : 'Simpan Semua Pengaturan'}
+            {saving ? 'Saving...' : 'Save All Settings'}
           </button>
         </section>
       </form>
 
       <section className="card form-stack">
         <div>
-          <h2 className="card-title">Password Admin Dashboard Web</h2>
+          <h2 className="card-title">Web Dashboard Admin Password</h2>
           <p className="card-subtitle">
             {settings?.has_admin_password
-              ? 'Ubah password untuk masuk ke halaman admin Dashboard Web.'
-              : 'Belum ada password dashboard! Segera buat password untuk mengunci akses Dashboard Web.'}
+              ? 'Change the password required to sign into the Web Dashboard.'
+              : 'No dashboard password set yet! Create one now to lock Web Dashboard access.'}
           </p>
         </div>
 
@@ -428,7 +436,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
           <div className="form-grid">
             {settings?.has_admin_password ? (
               <div className="field">
-                <label htmlFor="st-cur-pwd">Password Saat Ini</label>
+                <label htmlFor="st-cur-pwd">Current Password</label>
                 <div className="password-row">
                   <input
                     id="st-cur-pwd"
@@ -444,14 +452,14 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                     aria-pressed={showCurrentPwd}
                     onClick={() => setShowCurrentPwd((v) => !v)}
                   >
-                    {showCurrentPwd ? 'Sembunyi' : 'Lihat'}
+                    {showCurrentPwd ? 'Hide' : 'Show'}
                   </button>
                 </div>
               </div>
             ) : null}
 
             <div className="field">
-              <label htmlFor="st-new-pwd">Password Dashboard Baru</label>
+              <label htmlFor="st-new-pwd">New Dashboard Password</label>
               <div className="password-row">
                 <input
                   id="st-new-pwd"
@@ -469,13 +477,13 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                   aria-pressed={showNewPwd}
                   onClick={() => setShowNewPwd((v) => !v)}
                 >
-                  {showNewPwd ? 'Sembunyi' : 'Lihat'}
+                  {showNewPwd ? 'Hide' : 'Show'}
                 </button>
               </div>
             </div>
 
             <div className="field">
-              <label htmlFor="st-cnf-pwd">Ulangi Password Baru</label>
+              <label htmlFor="st-cnf-pwd">Confirm New Password</label>
               <input
                 id="st-cnf-pwd"
                 type={showNewPwd ? 'text' : 'password'}
@@ -491,7 +499,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
           <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
             <button type="submit" className="btn btn-primary" disabled={savingPwd}>
-              {savingPwd ? 'Memperbarui Password...' : 'Simpan Password Dashboard'}
+              {savingPwd ? 'Updating Password...' : 'Save Dashboard Password'}
             </button>
           </div>
         </form>

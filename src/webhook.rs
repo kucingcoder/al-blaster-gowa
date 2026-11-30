@@ -44,7 +44,7 @@ pub fn validate_webhook_url(url: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err("Webhook URL harus diawali http:// atau https://".to_string());
+        return Err("Webhook URL must start with http:// or https://".to_string());
     }
     Ok(trimmed)
 }
@@ -60,7 +60,7 @@ pub fn extract_inbound_summary(msg: &wa::Message) -> (&'static str, String, Opti
         return ("text", t.to_string(), None);
     }
     if base.image_message.is_set() {
-        let preview = caption.unwrap_or("[Gambar]").to_string();
+        let preview = caption.unwrap_or("[Image]").to_string();
         return ("image", preview, caption.map(str::to_string));
     }
     if base.video_message.is_set() || base.ptv_message.is_set() {
@@ -68,7 +68,7 @@ pub fn extract_inbound_summary(msg: &wa::Message) -> (&'static str, String, Opti
         return ("video", preview, caption.map(str::to_string));
     }
     if base.audio_message.is_set() {
-        return ("audio", "[Pesan Suara / Audio]".to_string(), None);
+        return ("audio", "[Voice / Audio Message]".to_string(), None);
     }
     if let Some(doc) = base.document_message.as_option() {
         let name = doc
@@ -76,24 +76,24 @@ pub fn extract_inbound_summary(msg: &wa::Message) -> (&'static str, String, Opti
             .as_deref()
             .filter(|s| !s.is_empty())
             .or(caption)
-            .unwrap_or("[Dokumen]");
+            .unwrap_or("[Document]");
         return ("document", name.to_string(), caption.map(str::to_string));
     }
     if base.sticker_message.is_set() {
-        return ("sticker", "[Stiker]".to_string(), None);
+        return ("sticker", "[Sticker]".to_string(), None);
     }
     if base.location_message.is_set() || base.live_location_message.is_set() {
-        return ("location", "[Lokasi]".to_string(), None);
+        return ("location", "[Location]".to_string(), None);
     }
     if base.contact_message.is_set() || base.contacts_array_message.is_set() {
-        return ("contact", "[Kontak]".to_string(), None);
+        return ("contact", "[Contact]".to_string(), None);
     }
     if let Some(react) = base.reaction_message.as_option() {
         let emoji = react.text.as_deref().unwrap_or("");
-        return ("reaction", format!("[Reaksi: {emoji}]"), None);
+        return ("reaction", format!("[Reaction: {emoji}]"), None);
     }
 
-    ("other", "[Pesan Non-Teks]".to_string(), None)
+    ("other", "[Non-Text Message]".to_string(), None)
 }
 
 /// Forward incoming WhatsApp messages directly to configured device webhook in RAM without saving
@@ -112,7 +112,7 @@ pub async fn forward_inbound_batch(
     {
         Ok(d) => d,
         Err(err) => {
-            warn!("Gagal membaca konfigurasi device '{device_id}' untuk forward webhook: {err}");
+            warn!("Failed to read device '{device_id}' config for webhook forwarding: {err}");
             return;
         }
     };
@@ -214,7 +214,7 @@ pub async fn send_webhook_once(
 ) -> Result<u16, (Option<u16>, String)> {
     let url = webhook_url.trim();
     if url.is_empty() {
-        return Err((None, "Webhook URL belum dikonfigurasi".to_string()));
+        return Err((None, "Webhook URL is not configured".to_string()));
     }
     let ts = Utc::now().timestamp().to_string();
 
@@ -248,7 +248,7 @@ pub async fn send_webhook_once(
         .body(payload_json.to_string())
         .send()
         .await
-        .map_err(|e| (None, format!("Gagal menghubungi webhook URL: {e}")))?;
+        .map_err(|e| (None, format!("Failed to reach webhook URL: {e}")))?;
 
     let status = resp.status();
     let code = status.as_u16();
@@ -335,10 +335,10 @@ async fn deliver_ephemeral_with_retries(
             )
             .await;
 
-            info!("Webhook forward device '{}' terkirim (HTTP {})", device.id, code);
+            info!("Webhook forwarded for device '{}' (HTTP {})", device.id, code);
         }
         Err((_code_opt, err_msg)) => {
-            let status_summary = format!("Gagal: {err_msg}");
+            let status_summary = format!("Failed: {err_msg}");
             let _ = sqlx::query(
                 "UPDATE devices SET webhook_last_status = ?, webhook_last_at = ?, updated_at = ? WHERE id = ?",
             )
@@ -362,7 +362,7 @@ async fn deliver_ephemeral_with_retries(
                 "warn",
                 "webhook",
                 Some(&device.id),
-                &format!("Forward webhook perangkat '{}' gagal: {err_msg}", device.id),
+                &format!("Webhook forwarding for device '{}' failed: {err_msg}", device.id),
                 None,
             )
             .await
@@ -388,11 +388,11 @@ pub fn build_test_webhook_payload(device: &Device) -> String {
             "chat_jid": "6281234567890@s.whatsapp.net",
             "sender_jid": "6281234567890@s.whatsapp.net",
             "sender_phone": "6281234567890",
-            "push_name": "Pelanggan Uji",
+            "push_name": "Test Customer",
             "is_group": false,
             "is_from_me": false,
             "type": "text",
-            "text": "Halo, ini pesan simulasi test webhook dari al-blaster.",
+            "text": "Hello, this is a simulated webhook test message from al-blaster.",
             "caption": null,
             "timestamp": now.to_rfc3339(),
         }

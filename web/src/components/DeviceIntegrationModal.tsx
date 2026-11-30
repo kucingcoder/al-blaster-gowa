@@ -101,11 +101,11 @@ export function DeviceIntegrationModal({
         webhook_include_groups: includeGroups,
         webhook_include_from_me: includeFromMe,
       });
-      notify('success', 'Konfigurasi Webhook disimpan');
+      notify('success', 'Webhook configuration saved');
       onSaved();
       onClose();
     } catch (err) {
-      notify('error', 'Gagal menyimpan konfigurasi', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to save configuration', err instanceof Error ? err.message : undefined);
     } finally {
       setSaving(false);
     }
@@ -114,7 +114,7 @@ export function DeviceIntegrationModal({
   const handleCreateDeviceKey = async () => {
     if (!device) return;
     if (!newKeyName.trim()) {
-      notify('error', 'Nama API Key wajib diisi');
+      notify('error', 'API Key name is required');
       return;
     }
     setCreatingKey(true);
@@ -125,10 +125,10 @@ export function DeviceIntegrationModal({
         allowed_device_ids: [device.id],
       });
       setCreatedKey(created);
-      notify('success', 'API Key perangkat dibuat', 'Salin token sekarang sebelum menutup dialog.');
+      notify('success', 'Device API Key created', 'Copy the token now before closing this dialog.');
       onSaved();
     } catch (err) {
-      notify('error', 'Gagal membuat API Key', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to create API Key', err instanceof Error ? err.message : undefined);
     } finally {
       setCreatingKey(false);
     }
@@ -153,11 +153,11 @@ export function DeviceIntegrationModal({
       }
       const res = await api.testDeviceWebhook(device.id);
       setTestResult({ ok: res.ok, detail: res.detail });
-      notify(res.ok ? 'success' : 'error', res.ok ? 'Test Webhook Berhasil' : 'Test Webhook Gagal', res.detail);
+      notify(res.ok ? 'success' : 'error', res.ok ? 'Webhook Test Succeeded' : 'Webhook Test Failed', res.detail);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Error tidak diketahui';
+      const msg = err instanceof Error ? err.message : 'Unknown error';
       setTestResult({ ok: false, detail: msg });
-      notify('error', 'Test Webhook Gagal', msg);
+      notify('error', 'Webhook Test Failed', msg);
     } finally {
       setTesting(false);
     }
@@ -176,7 +176,7 @@ export function DeviceIntegrationModal({
           Webhook &amp; API Key — {device ? device.label || device.id : ''}
         </h1>
         <button type="button" className="btn btn-sm" onClick={() => dialogRef.current?.close()}>
-          Tutup
+          Close
         </button>
       </div>
 
@@ -184,9 +184,9 @@ export function DeviceIntegrationModal({
         <form onSubmit={handleSave} noValidate>
           <div className="dialog-body form-stack">
             <fieldset className="form-stack">
-              <legend>1. Webhook Forward Langsung (Tanpa Simpan Pesan)</legend>
+              <legend>1. Direct Webhook Forward (Zero Message Storage)</legend>
               <p className="hint" style={{ margin: 0 }}>
-                Setiap pesan masuk ke nomor <strong>{device.phone_number || device.id}</strong> diteruskan real-time via HTTP POST langsung dari memori ke endpoint Anda — tidak pernah disimpan di database.
+                Every incoming message to <strong>{device.phone_number || device.id}</strong> is forwarded in real time via HTTP POST directly from memory to your endpoint — never saved to the database.
               </p>
 
               <div className="checkbox-row">
@@ -196,7 +196,7 @@ export function DeviceIntegrationModal({
                   checked={webhookEnabled}
                   onChange={(e) => setWebhookEnabled(e.target.checked)}
                 />
-                <label htmlFor="di-wh-en">Aktifkan penerusan pesan masuk via Webhook</label>
+                <label htmlFor="di-wh-en">Enable inbound message forwarding via Webhook</label>
               </div>
 
               <div className="field">
@@ -209,7 +209,7 @@ export function DeviceIntegrationModal({
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
-                  placeholder="https://api.domain-anda.com/webhook/whatsapp"
+                  placeholder="https://api.yourdomain.com/webhook/whatsapp"
                   value={webhookUrl}
                   onChange={(e) => setWebhookUrl(e.target.value)}
                 />
@@ -219,11 +219,11 @@ export function DeviceIntegrationModal({
                 <label htmlFor="di-wh-apikey">
                   Webhook API Key / Bearer Token{' '}
                   {device.has_webhook_api_key && !clearWebhookApiKey
-                    ? `(tersimpan: ${device.webhook_api_key_hint ?? '••••'})`
-                    : '(opsional)'}
+                    ? `(saved: ${device.webhook_api_key_hint ?? '••••'})`
+                    : '(optional)'}
                 </label>
                 <span className="hint">
-                  Dikirim ke Web API Anda melalui header <code>Authorization: Bearer &lt;token&gt;</code> &amp; <code>X-Webhook-API-Key</code>.
+                  Sent to your endpoint via <code>Authorization: Bearer &lt;token&gt;</code> &amp; <code>X-Webhook-API-Key</code> headers.
                 </span>
                 <div style={{ display: 'flex', gap: '0.45rem' }}>
                   <input
@@ -235,8 +235,8 @@ export function DeviceIntegrationModal({
                     spellCheck={false}
                     placeholder={
                       device.has_webhook_api_key && !clearWebhookApiKey
-                        ? 'Kosongkan jika tidak diubah'
-                        : 'Opsional API Key penerima'
+                        ? 'Leave blank to keep existing'
+                        : 'Optional receiver API Key'
                     }
                     value={webhookApiKey}
                     onChange={(e) => {
@@ -263,7 +263,7 @@ export function DeviceIntegrationModal({
                         setClearWebhookApiKey(true);
                       }}
                     >
-                      Hapus
+                      Clear
                     </button>
                   ) : null}
                 </div>
@@ -273,11 +273,11 @@ export function DeviceIntegrationModal({
                 <label htmlFor="di-wh-secret">
                   Webhook HMAC Secret (SHA-256){' '}
                   {device.has_webhook_secret && !clearWebhookSecret
-                    ? `(tersimpan: ${device.webhook_secret_hint ?? '••••'})`
-                    : '(opsional)'}
+                    ? `(saved: ${device.webhook_secret_hint ?? '••••'})`
+                    : '(optional)'}
                 </label>
                 <span className="hint">
-                  Menandatangani payload JSON mentah di header <code>X-Webhook-Signature-256: sha256=&lt;hex&gt;</code>.
+                  Signs the raw JSON payload in header <code>X-Webhook-Signature-256: sha256=&lt;hex&gt;</code>.
                 </span>
                 <div style={{ display: 'flex', gap: '0.45rem' }}>
                   <input
@@ -289,8 +289,8 @@ export function DeviceIntegrationModal({
                     spellCheck={false}
                     placeholder={
                       device.has_webhook_secret && !clearWebhookSecret
-                        ? 'Kosongkan jika tidak diubah'
-                        : 'Klik Generate untuk signature HMAC'
+                        ? 'Leave blank to keep existing'
+                        : 'Click Generate for HMAC secret'
                     }
                     value={webhookSecret}
                     onChange={(e) => {
@@ -317,7 +317,7 @@ export function DeviceIntegrationModal({
                         setClearWebhookSecret(true);
                       }}
                     >
-                      Hapus
+                      Clear
                     </button>
                   ) : null}
                 </div>
@@ -331,7 +331,7 @@ export function DeviceIntegrationModal({
                     checked={includeGroups}
                     onChange={(e) => setIncludeGroups(e.target.checked)}
                   />
-                  <label htmlFor="di-wh-grp">Teruskan pesan grup</label>
+                  <label htmlFor="di-wh-grp">Forward group messages</label>
                 </div>
                 <div className="checkbox-row">
                   <input
@@ -340,7 +340,7 @@ export function DeviceIntegrationModal({
                     checked={includeFromMe}
                     onChange={(e) => setIncludeFromMe(e.target.checked)}
                   />
-                  <label htmlFor="di-wh-me">Teruskan pesan keluar saya (from_me)</label>
+                  <label htmlFor="di-wh-me">Forward my outbound messages (from_me)</label>
                 </div>
               </div>
 
@@ -351,10 +351,10 @@ export function DeviceIntegrationModal({
                   disabled={testing || !webhookUrl.trim()}
                   onClick={() => void handleTestWebhook()}
                 >
-                  {testing ? 'Mengirim Test...' : 'Kirim Test Webhook'}
+                  {testing ? 'Sending Test...' : 'Send Test Webhook'}
                 </button>
                 {device.webhook_last_status ? (
-                  <span className="hint">Status terakhir: {device.webhook_last_status}</span>
+                  <span className="hint">Last status: {device.webhook_last_status}</span>
                 ) : null}
               </div>
 
@@ -366,9 +366,9 @@ export function DeviceIntegrationModal({
             </fieldset>
 
             <fieldset className="form-stack">
-              <legend>2. API Key Khusus Akun WA Ini (Web API Anda &rarr; Akun WA Ini)</legend>
+              <legend>2. Scoped API Key for This Device (Your App &rarr; This WA Account)</legend>
               <p className="hint" style={{ margin: 0 }}>
-                Buat atau lihat API Key yang diizinkan mengakses perangkat <strong>{device.label || device.id}</strong>. Anda juga dapat membuat kunci lintas beberapa nomor di menu <strong>API Keys</strong>.
+                Create or view API Keys scoped to <strong>{device.label || device.id}</strong>. You can also create multi-device keys under <strong>API Keys</strong>.
               </p>
 
               {(() => {
@@ -387,7 +387,7 @@ export function DeviceIntegrationModal({
                     ))}
                   </div>
                 ) : (
-                  <span className="hint">Belum ada API Key khusus untuk akun WA ini.</span>
+                  <span className="hint">No scoped API Keys for this WA account yet.</span>
                 );
               })()}
 
@@ -395,10 +395,10 @@ export function DeviceIntegrationModal({
                 <input
                   id="di-new-key-name"
                   type="text"
-                  aria-label="Nama API Key baru untuk akun ini"
+                  aria-label="New API Key name for this account"
                   style={{ flex: 1, minInlineSize: '180px' }}
                   maxLength={80}
-                  placeholder={`Contoh: Bot ${device.label || device.id}`}
+                  placeholder={`e.g. Bot ${device.label || device.id}`}
                   value={newKeyName}
                   onChange={(e) => setNewKeyName(e.target.value)}
                 />
@@ -408,14 +408,14 @@ export function DeviceIntegrationModal({
                   disabled={creatingKey}
                   onClick={() => void handleCreateDeviceKey()}
                 >
-                  {creatingKey ? 'Membuat...' : '+ Buat API Key Perangkat'}
+                  {creatingKey ? 'Creating...' : '+ Create Device API Key'}
                 </button>
               </div>
 
               {createdKey ? (
                 <div className="secret-reveal-banner">
                   <strong style={{ fontSize: '0.88rem' }}>
-                    API Key Baru ({createdKey.key.name}) — hanya ditampilkan sekali:
+                    New API Key ({createdKey.key.name}) — shown once only:
                   </strong>
                   <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
                     <code className="mono" style={{ flex: 1, wordBreak: 'break-all', fontSize: '0.82rem' }}>
@@ -426,16 +426,16 @@ export function DeviceIntegrationModal({
                       className="btn btn-sm btn-primary"
                       onClick={() => {
                         void navigator.clipboard?.writeText(createdKey.raw_key);
-                        notify('success', 'API Key disalin');
+                        notify('success', 'API Key copied');
                       }}
                     >
-                      Salin
+                      Copy
                     </button>
                   </div>
                   <pre className="code-block" style={{ margin: 0 }}>{`curl -X POST ${origin}/api/messages \\
   -H "Content-Type: application/json" \\
   -H "X-API-Key: ${createdKey.raw_key}" \\
-  -d '{"phone": "081234567890", "message": "Halo dari ${device.label || device.id}"}'`}</pre>
+  -d '{"phone": "15550101234", "message": "Hello from ${device.label || device.id}"}'`}</pre>
                 </div>
               ) : null}
             </fieldset>
@@ -443,10 +443,10 @@ export function DeviceIntegrationModal({
 
           <div className="dialog-footer">
             <button type="button" className="btn" onClick={() => dialogRef.current?.close()}>
-              Batal
+              Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? 'Menyimpan...' : 'Simpan Integrasi'}
+              {saving ? 'Saving...' : 'Save Integration'}
             </button>
           </div>
         </form>

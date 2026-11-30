@@ -8,7 +8,7 @@ use serde_json::json;
 /// Unified application error mapped cleanly to JSON HTTP responses.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    #[error("Validasi gagal: {0}")]
+    #[error("Validation failed: {0}")]
     BadRequest(String),
 
     #[error("Unauthorized: {0}")]
@@ -17,19 +17,19 @@ pub enum AppError {
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
-    #[error("Data tidak ditemukan: {0}")]
+    #[error("Not found: {0}")]
     NotFound(String),
 
-    #[error("Konflik data: {0}")]
+    #[error("Conflict: {0}")]
     Conflict(String),
 
-    #[error("Kesalahan gateway WhatsApp: {0}")]
+    #[error("WhatsApp gateway error: {0}")]
     CourierError(String),
 
-    #[error("Kesalahan database: {0}")]
+    #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
-    #[error("Kesalahan internal: {0}")]
+    #[error("Internal error: {0}")]
     Internal(String),
 }
 

@@ -70,7 +70,7 @@ function ToastCard({
       <button
         type="button"
         className="btn btn-sm"
-        aria-label="Tutup notifikasi"
+        aria-label="Dismiss notification"
         onClick={() => onDismiss(toast.id)}
       >
         ×
@@ -86,7 +86,7 @@ export function ToastRegion({ toasts, onDismiss }: ToastRegionProps) {
       : '';
 
   return (
-    <div role="region" aria-label="Notifikasi" className="toast-region">
+    <div role="region" aria-label="Notifications" className="toast-region">
       <div className="visually-hidden" aria-live="polite">
         {liveText}
       </div>

@@ -9,7 +9,7 @@
   --text: light-dark(#0f2246, #eef4fc);
   --text-muted: light-dark(#4c5f7d, #9ab0d1);
 
-  /* Palet biru laut + ombak aqua & aksen matahari terbit dari logo */
+  /* Ocean blue + aqua wave & sunrise accent palette from logo */
   --accent: light-dark(#285bac, #2a63bd);
   --accent-hover: light-dark(#1d4b94, #2254a6);
   --accent-wave: #4cbfdd;

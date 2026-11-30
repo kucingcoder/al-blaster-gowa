@@ -17,24 +17,24 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 case "$ARCH" in
   amd64|arm64) ;;
   *)
-    echo "Arsitektur .deb tidak valid: $ARCH (harus amd64 atau arm64)" >&2
+    echo "Invalid .deb architecture: $ARCH (must be amd64 or arm64)" >&2
     exit 1
     ;;
 esac
 
 if [[ ! -f "$BINARY_PATH" ]]; then
-  echo "Error: Binary tidak ditemukan di $BINARY_PATH" >&2
+  echo "Error: Binary not found at $BINARY_PATH" >&2
   exit 1
 fi
 
 if ! command -v dpkg-deb >/dev/null 2>&1; then
-  echo "Error: dpkg-deb tidak ditemukan. Instal paket dpkg atau gunakan --mode docker." >&2
+  echo "Error: dpkg-deb not found. Install dpkg package or use --mode docker." >&2
   exit 1
 fi
 
 VERSION="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n1)"
 if [[ -z "$VERSION" ]]; then
-  echo "Error: Gagal membaca versi dari Cargo.toml" >&2
+  echo "Error: Failed to read version from Cargo.toml" >&2
   exit 1
 fi
 DEB_VERSION="${VERSION//-/\~}"
@@ -96,4 +96,4 @@ chmod 0644 "${STAGE_DIR}/DEBIAN/control"
 mkdir -p "$OUTPUT_DIR"
 DEB_PATH="${OUTPUT_DIR}/al-blaster_${DEB_VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$STAGE_DIR" "$DEB_PATH"
-echo "Paket .deb berhasil dibuat: ${DEB_PATH}"
+echo ".deb package built successfully: ${DEB_PATH}"

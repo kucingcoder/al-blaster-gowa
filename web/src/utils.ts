@@ -1,6 +1,6 @@
 import type { RecipientInput } from './types';
 
-const dateTimeFmt = new Intl.DateTimeFormat('id-ID', {
+const dateTimeFmt = new Intl.DateTimeFormat('en-US', {
   dateStyle: 'short',
   timeStyle: 'medium',
 });
@@ -17,19 +17,19 @@ export function formatCountdown(iso: string | null | undefined, nowMs = Date.now
   const target = new Date(iso).getTime();
   if (Number.isNaN(target)) return '';
   const diffSec = Math.max(0, Math.ceil((target - nowMs) / 1000));
-  if (diffSec < 60) return `${diffSec} dtk`;
+  if (diffSec < 60) return `${diffSec}s`;
   const mins = Math.floor(diffSec / 60);
   const secs = diffSec % 60;
-  if (mins < 60) return `${mins}m ${secs}d`;
+  if (mins < 60) return `${mins}m ${secs}s`;
   const hrs = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return `${hrs}j ${remMins}m`;
+  return `${hrs}h ${remMins}m`;
 }
 
 /**
  * Preview spintax & variables in the browser using the same syntax as the Rust anti-ban engine:
  * - `{{name}}` / `{name}` for variable substitution
- * - `{Halo|Hai|Selamat {pagi|siang}}` for nested spintax
+ * - `{Hello|Hi|Good {morning|afternoon}}` for nested spintax
  */
 export function previewTemplate(
   template: string,
@@ -173,36 +173,36 @@ export function parseRecipientsText(raw: string): RecipientInput[] {
 export function statusLabel(status: string): string {
   switch (status) {
     case 'queued':
-      return 'Antri';
+      return 'Queued';
     case 'processing':
-      return 'Mengirim';
+      return 'Sending';
     case 'sent':
-      return 'Terkirim';
+      return 'Sent';
     case 'failed':
-      return 'Gagal';
+      return 'Failed';
     case 'cancelled':
-      return 'Dibatalkan';
+      return 'Cancelled';
     case 'skipped':
-      return 'Dilewati';
+      return 'Skipped';
     case 'running':
-      return 'Berjalan';
+      return 'Running';
     case 'paused':
-      return 'Dijeda';
+      return 'Paused';
     case 'completed':
-      return 'Selesai';
+      return 'Completed';
     case 'logged_in':
     case 'connected':
-      return 'Terhubung';
+      return 'Connected';
     case 'disconnected':
-      return 'Terputus';
+      return 'Disconnected';
     case 'connecting':
-      return 'Menyambung';
+      return 'Connecting';
     case 'pairing':
-      return 'Menunggu Scan QR';
+      return 'Awaiting QR Scan';
     case 'qr_ready':
-      return 'Siap Scan QR';
+      return 'QR Ready';
     case 'pair_code_ready':
-      return 'Kode Pairing Siap';
+      return 'Pairing Code Ready';
     default:
       return status;
   }
@@ -210,6 +210,6 @@ export function statusLabel(status: string): string {
 
 export function priorityLabel(priority: number): string {
   if (priority >= 10) return 'Urgent / OTP';
-  if (priority >= 5) return 'Tinggi';
+  if (priority >= 5) return 'High';
   return 'Normal';
 }

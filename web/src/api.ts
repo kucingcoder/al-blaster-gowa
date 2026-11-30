@@ -51,7 +51,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const data = await resp.json().catch(() => null);
   if (!resp.ok) {
     const code = data?.error?.code ?? 'HTTP_ERROR';
-    const message = data?.error?.message ?? `Request gagal (${resp.status})`;
+    const message = data?.error?.message ?? `Request failed (${resp.status})`;
     throw new ApiError(resp.status, code, message);
   }
   return data as T;

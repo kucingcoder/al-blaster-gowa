@@ -15,7 +15,7 @@ export function ApiDocsPanel({ devices, settings, notify }: ApiDocsPanelProps) {
   const [lang, setLang] = useState<LangTab>('curl');
   const [sampleKey, setSampleKey] = useState('');
   const [sampleDevice, setSampleDevice] = useState(
-    devices[0]?.id || settings?.gowa_default_device_id || 'wa-utama',
+    devices[0]?.id || settings?.gowa_default_device_id || 'wa-primary',
   );
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:16969';
@@ -24,9 +24,9 @@ export function ApiDocsPanel({ devices, settings, notify }: ApiDocsPanelProps) {
   const copyText = async (text: string, label = 'Snippet') => {
     try {
       await navigator.clipboard?.writeText(text);
-      notify('success', `${label} disalin ke clipboard`);
+      notify('success', `${label} copied to clipboard`);
     } catch {
-      notify('info', 'Salin manual snippet di editor');
+      notify('info', 'Copy snippet manually from editor');
     }
   };
 
@@ -38,14 +38,14 @@ export function ApiDocsPanel({ devices, settings, notify }: ApiDocsPanelProps) {
     curl: `curl -X POST ${origin}/api/messages \\
   -H "Content-Type: application/json" \\
 ${authHeaderCurl}  -d '{
-    "phone": "081234567890",
-    "message": "{Halo|Hai} {{name}}, kode OTP Anda: {{otp}}",
+    "phone": "15550101234",
+    "message": "{Hello|Hi} {{name}}, your OTP code is: {{otp}}",
     "message_type": "text",
-    "variables": { "name": "Andi", "otp": "482910" },
+    "variables": { "name": "Alice", "otp": "482910" },
     "device_id": "${sampleDevice}",
     "auto_failover": false,
     "priority": 10,
-    "idempotency_key": "otp-andi-482910"
+    "idempotency_key": "otp-alice-482910"
   }'`,
     js: `const resp = await fetch('${origin}/api/messages', {
   method: 'POST',
@@ -53,14 +53,14 @@ ${authHeaderCurl}  -d '{
     'Content-Type': 'application/json',${authHeaderJs}
   },
   body: JSON.stringify({
-    phone: '081234567890',
-    message: '{Halo|Hai} {{name}}, kode OTP Anda: {{otp}}',
+    phone: '15550101234',
+    message: '{Hello|Hi} {{name}}, your OTP code is: {{otp}}',
     message_type: 'text',
-    variables: { name: 'Andi', otp: '482910' },
+    variables: { name: 'Alice', otp: '482910' },
     device_id: '${sampleDevice}',
     auto_failover: false,
     priority: 10,
-    idempotency_key: 'otp-andi-482910',
+    idempotency_key: 'otp-alice-482910',
   }),
 });
 const data = await resp.json();`,
@@ -73,20 +73,20 @@ curl_setopt_array($ch, [
     'Content-Type: application/json',${authHeaderPhp}
   ],
   CURLOPT_POSTFIELDS => json_encode([
-    'phone' => '081234567890',
-    'message' => '{Halo|Hai} {{name}}, kode OTP Anda: {{otp}}',
-    'variables' => ['name' => 'Andi', 'otp' => '482910'],
+    'phone' => '15550101234',
+    'message' => '{Hello|Hi} {{name}}, your OTP code is: {{otp}}',
+    'variables' => ['name' => 'Alice', 'otp' => '482910'],
     'device_id' => '${sampleDevice}',
     'auto_failover' => false,
     'priority' => 10,
-    'idempotency_key' => 'otp-andi-482910',
+    'idempotency_key' => 'otp-alice-482910',
   ]),
 ]);
 $res = json_decode(curl_exec($ch), true);`,
     json: `{
   "id": 42,
   "uuid": "5b726f3c-...",
-  "recipient": "6281234567890",
+  "recipient": "15550101234",
   "status": "queued",
   "requested_device_id": "${sampleDevice}",
   "auto_failover": false,
@@ -99,15 +99,15 @@ $res = json_decode(curl_exec($ch), true);`,
     curl: `curl -X POST ${origin}/api/messages/bulk \\
   -H "Content-Type: application/json" \\
 ${authHeaderCurl}  -d '{
-    "campaign_name": "Promo Akhir Bulan",
-    "template_text": "{Halo|Selamat pagi} {{name}}, tagihan {{inv}} jatuh tempo.",
+    "campaign_name": "End of Month Promo",
+    "template_text": "{Hello|Good morning} {{name}}, invoice {{inv}} is due soon.",
     "message_type": "text",
     "device_id": "${sampleDevice}",
     "auto_failover": true,
     "priority": 0,
     "recipients": [
-      { "phone": "081234567890", "variables": { "name": "Budi", "inv": "#101" } },
-      { "phone": "081298765432", "variables": { "name": "Siti", "inv": "#102" } }
+      { "phone": "15550101234", "variables": { "name": "Alice", "inv": "#101" } },
+      { "phone": "15550105678", "variables": { "name": "Bob", "inv": "#102" } }
     ]
   }'`,
     js: `const resp = await fetch('${origin}/api/messages/bulk', {
@@ -116,32 +116,32 @@ ${authHeaderCurl}  -d '{
     'Content-Type': 'application/json',${authHeaderJs}
   },
   body: JSON.stringify({
-    campaign_name: 'Promo Akhir Bulan',
-    template_text: '{Halo|Selamat pagi} {{name}}, tagihan {{inv}} jatuh tempo.',
+    campaign_name: 'End of Month Promo',
+    template_text: '{Hello|Good morning} {{name}}, invoice {{inv}} is due soon.',
     message_type: 'text',
     device_id: '${sampleDevice}',
     auto_failover: true,
     priority: 0,
     recipients: [
-      { phone: '081234567890', variables: { name: 'Budi', inv: '#101' } },
-      { phone: '081298765432', variables: { name: 'Siti', inv: '#102' } },
+      { phone: '15550101234', variables: { name: 'Alice', inv: '#101' } },
+      { phone: '15550105678', variables: { name: 'Bob', inv: '#102' } },
     ],
   }),
 });`,
     php: `<?php
 $payload = [
-  'campaign_name' => 'Promo Akhir Bulan',
-  'template_text' => '{Halo|Selamat pagi} {{name}}, tagihan {{inv}} jatuh tempo.',
+  'campaign_name' => 'End of Month Promo',
+  'template_text' => '{Hello|Good morning} {{name}}, invoice {{inv}} is due soon.',
   'device_id' => '${sampleDevice}',
   'auto_failover' => true,
   'recipients' => [
-    ['phone' => '081234567890', 'variables' => ['name' => 'Budi', 'inv' => '#101']],
+    ['phone' => '15550101234', 'variables' => ['name' => 'Alice', 'inv' => '#101']],
   ],
 ];`,
     json: `{
   "campaign": {
     "id": "e1d84f2a-...",
-    "name": "Promo Akhir Bulan",
+    "name": "End of Month Promo",
     "status": "running",
     "total_count": 2
   },
@@ -157,14 +157,14 @@ const app = express();
 const WEBHOOK_SECRET = process.env.WA_WEBHOOK_SECRET;
 const WEBHOOK_API_KEY = process.env.WA_WEBHOOK_API_KEY;
 
-// Baca raw body untuk verifikasi signature HMAC-SHA256
+// Read raw body for HMAC-SHA256 signature verification
 app.post('/webhook/whatsapp', express.raw({ type: 'application/json' }), (req, res) => {
-  // 1. Opsional: cek Webhook API Key / Bearer Token
+  // 1. Optional: verify Webhook API Key / Bearer Token
   if (WEBHOOK_API_KEY && req.header('x-webhook-api-key') !== WEBHOOK_API_KEY) {
     return res.status(401).json({ error: 'Invalid API key' });
   }
 
-  // 2. Wajib direkomendasikan: verifikasi HMAC-SHA256
+  // 2. Strongly recommended: verify HMAC-SHA256 signature
   if (WEBHOOK_SECRET) {
     const sig = req.header('x-webhook-signature-256') || '';
     const expected = 'sha256=' + crypto.createHmac('sha256', WEBHOOK_SECRET).update(req.body).digest('hex');
@@ -174,7 +174,7 @@ app.post('/webhook/whatsapp', express.raw({ type: 'application/json' }), (req, r
   }
 
   const payload = JSON.parse(req.body.toString('utf8'));
-  console.log('Pesan masuk dari', payload.message.sender_phone, ':', payload.message.text);
+  console.log('Inbound message from', payload.message.sender_phone, ':', payload.message.text);
   res.json({ received: true });
 });`;
 
@@ -198,27 +198,27 @@ if ($secret) {
 }
 
 $data = json_decode($rawBody, true);
-// Proses $data['device_id'], $data['message']['sender_phone'], $data['message']['text']
+// Handle $data['device_id'], $data['message']['sender_phone'], $data['message']['text']
 http_response_code(200);
 echo json_encode(['ok' => true]);`;
 
   const webhookPayloadJson = `{
   "event": "message.received",
   "device_id": "${sampleDevice}",
-  "device_phone": "628111222333",
-  "device_label": "WA Utama",
+  "device_phone": "15550109999",
+  "device_label": "Primary WA",
   "timestamp": "2026-11-29T12:15:00.123456Z",
   "message": {
     "id": "3EB0A1B2C3D4E5F6",
-    "chat_jid": "6281234567890@s.whatsapp.net",
-    "sender_jid": "6281234567890@s.whatsapp.net",
-    "sender_phone": "6281234567890",
-    "push_name": "Budi Santoso",
+    "chat_jid": "15550101234@s.whatsapp.net",
+    "sender_jid": "15550101234@s.whatsapp.net",
+    "sender_phone": "15550101234",
+    "push_name": "Alice Smith",
     "is_group": false,
     "is_from_me": false,
     "is_offline": false,
     "type": "text",
-    "text": "Halo admin, pesanan saya bagaimana ya?",
+    "text": "Hi support, what is the status of my order?",
     "caption": null,
     "timestamp": "2026-11-29T12:14:58Z"
   }
@@ -228,9 +228,9 @@ echo json_encode(['ok' => true]);`;
     <div className="form-stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Dokumentasi REST API &amp; Webhook</h1>
+          <h1 className="page-title">REST API &amp; Webhook Documentation</h1>
           <p className="page-subtitle">
-            Panduan lengkap integrasi aplikasi eksternal dengan Pure-Rust WhatsApp Gateway <span className="mono">{origin}</span>
+            Complete guide to integrating external apps with the Pure-Rust WhatsApp Gateway at <span className="mono">{origin}</span>
           </p>
         </div>
         <span className="status-pill coral">OpenAPI-Style Reference · v1</span>
@@ -239,14 +239,14 @@ echo json_encode(['ok' => true]);`;
       <section className="card">
         <div className="form-grid">
           <div className="field">
-            <label htmlFor="docs-dev-select">Target Device untuk Contoh Snippet</label>
+            <label htmlFor="docs-dev-select">Target Device for Code Snippets</label>
             <select
               id="docs-dev-select"
               value={sampleDevice}
               onChange={(e) => setSampleDevice(e.target.value)}
             >
               {devices.length === 0 ? (
-                <option value="wa-utama">wa-utama</option>
+                <option value="wa-primary">wa-primary</option>
               ) : (
                 devices.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -257,7 +257,7 @@ echo json_encode(['ok' => true]);`;
             </select>
           </div>
           <div className="field">
-            <label htmlFor="docs-key-preview">Uji Tempel API Key ke Contoh Kode (opsional)</label>
+            <label htmlFor="docs-key-preview">Inject API Key into Code Samples (optional)</label>
             <input
               id="docs-key-preview"
               type="text"
@@ -265,7 +265,7 @@ echo json_encode(['ok' => true]);`;
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="Tempel token alb_... dari menu API Keys"
+              placeholder="Paste alb_... token from API Keys"
               value={sampleKey}
               onChange={(e) => setSampleKey(e.target.value)}
             />
@@ -275,15 +275,15 @@ echo json_encode(['ok' => true]);`;
 
       <div className="api-docs-layout">
         <aside className="card" style={{ padding: '0.75rem' }}>
-          <nav aria-label="Daftar topik dokumentasi" className="nav-list">
+          <nav aria-label="Documentation topics" className="nav-list">
             {(
               [
-                ['auth', 'Autentikasi & Scope'],
-                ['send', 'Kirim Pesan & OTP'],
+                ['auth', 'Auth & Scopes'],
+                ['send', 'Send Message & OTP'],
                 ['bulk', 'Bulk & Campaign Blast'],
-                ['devices', 'Manajemen & Pairing WA'],
-                ['webhooks', 'Webhook Pesan Masuk'],
-                ['events', 'Antrian & Live SSE'],
+                ['devices', 'WA Devices & Pairing'],
+                ['webhooks', 'Inbound Webhooks'],
+                ['events', 'Queue & Live SSE'],
               ] as Array<[DocsSection, string]>
             ).map(([k, label]) => (
               <button
@@ -303,24 +303,24 @@ echo json_encode(['ok' => true]);`;
           {section === 'auth' ? (
             <section className="card form-stack">
               <div>
-                <h2 className="card-title">Autentikasi REST API (Multi API Keys &amp; Pemisahan Login Web)</h2>
+                <h2 className="card-title">REST API Authentication (Multi-Key &amp; Web Login Separation)</h2>
                 <p className="card-subtitle">
-                  Login Dashboard Web memakai <strong>Password Admin</strong> (<code>POST /api/auth/login</code> dengan session cookie), sedangkan seluruh integrasi sistem eksternal memakai <strong>API Key</strong> (dapat dibuat banyak di menu <strong>API Keys</strong>) melalui header:
+                  Web Dashboard login uses the <strong>Admin Password</strong> (<code>POST /api/auth/login</code> with session cookie), while all external integrations use <strong>API Keys</strong> (manageable in <strong>API Keys</strong>) via headers:
                 </p>
               </div>
-              <pre className="code-block">{`X-API-Key: ${effectiveKey}\n# atau\nAuthorization: Bearer ${effectiveKey}`}</pre>
+              <pre className="code-block">{`X-API-Key: ${effectiveKey}\n# or\nAuthorization: Bearer ${effectiveKey}`}</pre>
 
               <div className="two-col-grid">
                 <div style={{ border: '1px solid var(--border)', borderRadius: '12px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
                   <strong style={{ display: 'block', marginBottom: '0.3rem' }}>1. Full API Key (Master)</strong>
                   <p className="hint" style={{ margin: 0 }}>
-                    Mengakses seluruh perangkat WA, campaign, pairing QR, webhook test, dan statistik via REST API. Tidak dapat dipakai untuk masuk Dashboard Web maupun mengubah/menghapus API Key lain.
+                    Accesses all WA devices, campaigns, QR pairing, webhook tests, and stats via REST API. Cannot be used to sign into the Web Dashboard or manage other API Keys.
                   </p>
                 </div>
                 <div style={{ border: '1px solid var(--border)', borderRadius: '12px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
-                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>2. Scoped API Key (1 atau Banyak Akun WA)</strong>
+                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>2. Scoped API Key (1 or More WA Accounts)</strong>
                   <p className="hint" style={{ margin: 0 }}>
-                    Dibuat di menu <strong>API Keys</strong> (atau per-perangkat). Anda dapat mengunci 1 API Key hanya ke 1 nomor WA atau gabungan beberapa nomor WA tertentu, tanpa akses ke perangkat lain maupun pengaturan global.
+                    Created in <strong>API Keys</strong> (or per-device). Restricts an API Key to 1 or a specific subset of WA numbers without access to other devices or global settings.
                   </p>
                 </div>
               </div>
@@ -349,7 +349,7 @@ echo json_encode(['ok' => true]);`;
               </div>
 
               <p className="card-subtitle">
-                Memasukkan 1 pesan ke antrian persisten SQLite. Secara default <strong>tetap menggunakan nomor pada <code>device_id</code></strong> (bisa berupa ID perangkat maupun nomor WA seperti <code>0812xxx</code>/<code>62812xxx</code>). Aktifkan <code>auto_failover: true</code> hanya jika boleh pindah nomor saat perangkat utama bermasalah.
+                Enqueues a single message into the persistent SQLite queue. By default, sending is <strong>pinned to <code>device_id</code></strong> (accepts device ID or WA phone number). Set <code>auto_failover: true</code> only if automatic fallback to another healthy device is desired.
               </p>
 
               <div className="code-block-wrap">
@@ -358,9 +358,9 @@ echo json_encode(['ok' => true]);`;
                   type="button"
                   className="btn btn-sm"
                   style={{ position: 'absolute', insetBlockStart: '0.55rem', insetInlineEnd: '0.55rem' }}
-                  onClick={() => void copyText(singleSnippets[lang], 'Contoh request')}
+                  onClick={() => void copyText(singleSnippets[lang], 'Request example')}
                 >
-                  Salin
+                  Copy
                 </button>
               </div>
             </section>
@@ -388,7 +388,7 @@ echo json_encode(['ok' => true]);`;
               </div>
 
               <p className="card-subtitle">
-                Membuat Campaign Blast hingga 10.000 penerima per request dengan support spintax <code>{'{Halo|Hai}'}</code>, variabel <code>{'{{name}}'}</code>, lampiran media URL (<code>image</code> / <code>file</code>), serta penjadwalan <code>scheduled_at</code> (RFC3339).
+                Creates a Blast Campaign for up to 10,000 recipients per request with spintax <code>{'{Hello|Hi}'}</code>, variables <code>{'{{name}}'}</code>, media URL attachments (<code>image</code> / <code>file</code>), and optional <code>scheduled_at</code> (RFC3339).
               </p>
 
               <div className="code-block-wrap">
@@ -397,9 +397,9 @@ echo json_encode(['ok' => true]);`;
                   type="button"
                   className="btn btn-sm"
                   style={{ position: 'absolute', insetBlockStart: '0.55rem', insetInlineEnd: '0.55rem' }}
-                  onClick={() => void copyText(bulkSnippets[lang], 'Contoh bulk')}
+                  onClick={() => void copyText(bulkSnippets[lang], 'Bulk example')}
                 >
-                  Salin
+                  Copy
                 </button>
               </div>
             </section>
@@ -407,51 +407,51 @@ echo json_encode(['ok' => true]);`;
 
           {section === 'devices' ? (
             <section className="card form-stack">
-              <h2 className="card-title">Endpoint Perangkat WhatsApp &amp; Pairing Native</h2>
+              <h2 className="card-title">WhatsApp Devices &amp; Native Pairing Endpoints</h2>
               <div className="table-wrapper">
                 <table className="data-table">
                   <thead>
                     <tr>
                       <th style={{ inlineSize: '95px' }}>Method</th>
                       <th style={{ inlineSize: '250px' }}>Endpoint</th>
-                      <th>Fungsi</th>
+                      <th>Description</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/devices</td>
-                      <td>Daftar akun WhatsApp + status koneksi + status webhook</td>
+                      <td>List WhatsApp accounts + connection state + webhook status</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge POST">POST</span></td>
                       <td className="mono">/api/devices</td>
-                      <td>Buat akun WA baru &amp; mulai sesi koneksi QR / Pairing Code</td>
+                      <td>Create a new WA device &amp; start QR / Pairing Code session</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/devices/{'{id}'}/pairing</td>
-                      <td>Ambil SVG QR Code (<code>qr_svg</code>) &amp; kode pairing 8 digit terbaru</td>
+                      <td>Get latest QR Code SVG (<code>qr_svg</code>) &amp; 8-digit pairing code</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge POST">POST</span></td>
                       <td className="mono">/api/devices/{'{id}'}/pair-code</td>
-                      <td>Minta kode pairing 8 karakter untuk nomor HP (<code>{`{"phone_number":"0812..."}`}</code>)</td>
+                      <td>Request an 8-character pairing code for a phone number (<code>{`{"phone_number":"1555..."}`}</code>)</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge PATCH">PATCH</span></td>
                       <td className="mono">/api/devices/{'{id}'}</td>
-                      <td>Atur batas harian, aktif/nonaktif, Webhook URL, Webhook Secret, &amp; Device API Key</td>
+                      <td>Configure daily limits, enable/disable, Webhook URL, Webhook Secret, &amp; Device API Key</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge POST">POST</span></td>
                       <td className="mono">/api/devices/{'{id}'}/test-webhook</td>
-                      <td>Kirim payload <code>webhook.test</code> langsung ke Webhook URL perangkat</td>
+                      <td>Send a <code>webhook.test</code> payload directly to the device&apos;s Webhook URL</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge POST">POST</span></td>
                       <td className="mono">/api/devices/{'{id}'}/connect | disconnect | logout</td>
-                      <td>Kontrol koneksi sesi WhatsApp perangkat secara programatik</td>
+                      <td>Programmatically control the device&apos;s WhatsApp session connection</td>
                     </tr>
                   </tbody>
                 </table>
@@ -462,59 +462,59 @@ echo json_encode(['ok' => true]);`;
           {section === 'webhooks' ? (
             <section className="card form-stack">
               <div>
-                <h2 className="card-title">Webhook Forward Langsung (Tanpa Simpan Percakapan)</h2>
+                <h2 className="card-title">Direct Webhook Forwarding (Zero Chat Retention)</h2>
                 <p className="card-subtitle">
-                  Saat nomor WhatsApp menerima pesan dan webhook aktif, <code>al-blaster</code> meneruskan HTTP <code>POST</code> JSON langsung dari memori (retry 0 dtk, +2 dtk, +5 dtk) tanpa menyimpan pesan atau riwayat chat di database. Setiap akun memakai URL, API Key, dan Secret HMAC masing-masing.
+                  When a WhatsApp number receives a message and its webhook is enabled, <code>al-blaster</code> forwards the JSON HTTP <code>POST</code> directly from memory (retries at 0s, +2s, +5s) without saving messages or chat history to the database. Each account uses its own URL, API Key, and HMAC Secret.
                 </p>
               </div>
 
               <div>
-                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>HTTP Headers yang Dikirim</strong>
+                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Outgoing HTTP Headers</strong>
                 <pre className="code-block">{`Content-Type: application/json
-X-Webhook-Event: message.received      # atau "webhook.test" saat uji coba
+X-Webhook-Event: message.received      # or "webhook.test" when testing
 X-Webhook-Device-Id: ${sampleDevice}
 X-Webhook-Timestamp: 1795954379
-X-Webhook-Signature-256: sha256=<HMAC_HEX>  # jika Webhook Secret diatur
-X-Webhook-API-Key: <WEBHOOK_API_KEY>        # jika Webhook API Key diatur
-Authorization: Bearer <WEBHOOK_API_KEY>     # sama seperti di atas`}</pre>
+X-Webhook-Signature-256: sha256=<HMAC_HEX>  # if Webhook Secret is set
+X-Webhook-API-Key: <WEBHOOK_API_KEY>        # if Webhook API Key is set
+Authorization: Bearer <WEBHOOK_API_KEY>     # same as above`}</pre>
               </div>
 
               <div className="code-block-wrap">
-                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Contoh Payload JSON</strong>
+                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Sample JSON Payload</strong>
                 <pre className="code-block">{webhookPayloadJson}</pre>
                 <button
                   type="button"
                   className="btn btn-sm"
                   style={{ position: 'absolute', insetBlockStart: '2.1rem', insetInlineEnd: '0.55rem' }}
-                  onClick={() => void copyText(webhookPayloadJson, 'Payload JSON')}
+                  onClick={() => void copyText(webhookPayloadJson, 'JSON Payload')}
                 >
-                  Salin
+                  Copy
                 </button>
               </div>
 
               <div className="code-block-wrap">
-                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Verifikasi HMAC + API Key di Node.js (Express)</strong>
+                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Verify HMAC + API Key in Node.js (Express)</strong>
                 <pre className="code-block">{webhookVerifyNode}</pre>
                 <button
                   type="button"
                   className="btn btn-sm"
                   style={{ position: 'absolute', insetBlockStart: '2.1rem', insetInlineEnd: '0.55rem' }}
-                  onClick={() => void copyText(webhookVerifyNode, 'Contoh Node.js')}
+                  onClick={() => void copyText(webhookVerifyNode, 'Node.js example')}
                 >
-                  Salin
+                  Copy
                 </button>
               </div>
 
               <div className="code-block-wrap">
-                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Verifikasi HMAC + API Key di PHP</strong>
+                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Verify HMAC + API Key in PHP</strong>
                 <pre className="code-block">{webhookVerifyPhp}</pre>
                 <button
                   type="button"
                   className="btn btn-sm"
                   style={{ position: 'absolute', insetBlockStart: '2.1rem', insetInlineEnd: '0.55rem' }}
-                  onClick={() => void copyText(webhookVerifyPhp, 'Contoh PHP')}
+                  onClick={() => void copyText(webhookVerifyPhp, 'PHP example')}
                 >
-                  Salin
+                  Copy
                 </button>
               </div>
             </section>
@@ -522,31 +522,31 @@ Authorization: Bearer <WEBHOOK_API_KEY>     # sama seperti di atas`}</pre>
 
           {section === 'events' ? (
             <section className="card form-stack">
-              <h2 className="card-title">Monitoring Antrian Aktif &amp; Live SSE</h2>
+              <h2 className="card-title">Active Queue Monitoring &amp; Live SSE</h2>
               <div className="table-wrapper">
                 <table className="data-table">
                   <thead>
                     <tr>
                       <th style={{ inlineSize: '95px' }}>Method</th>
                       <th style={{ inlineSize: '250px' }}>Endpoint</th>
-                      <th>Keterangan</th>
+                      <th>Description</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/health</td>
-                      <td>Cek status server publik &amp; jumlah perangkat terhubung (tanpa API Key)</td>
+                      <td>Public health check &amp; connected device count (no API Key required)</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/messages</td>
-                      <td>Daftar antrian aktif yang menunggu jeda anti-ban (pesan selesai dihapus otomatis; tanpa menyimpan isi pesan)</td>
+                      <td>Active queue waiting for anti-ban delay (finished items deleted automatically; zero message body stored)</td>
                     </tr>
                     <tr>
                       <td><span className="method-badge GET">GET</span></td>
                       <td className="mono">/api/events</td>
-                      <td>Stream Server-Sent Events real-time (worker state, QR pairing, update status antrian)</td>
+                      <td>Real-time Server-Sent Events stream (worker state, QR pairing, queue status updates)</td>
                     </tr>
                   </tbody>
                 </table>

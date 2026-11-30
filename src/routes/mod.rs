@@ -43,7 +43,7 @@ pub fn require_web_admin(auth: &AuthContext) -> Result<(), AppError> {
     match &auth.role {
         AuthRole::WebAdmin => Ok(()),
         AuthRole::MasterApi | AuthRole::ScopedApi(_) => Err(AppError::Forbidden(
-            "Endpoint ini hanya dapat diakses setelah login Dashboard Web".to_string(),
+            "This endpoint can only be accessed after logging into the Web Dashboard".to_string(),
         )),
     }
 }
@@ -52,7 +52,7 @@ pub fn require_full_access(auth: &AuthContext) -> Result<(), AppError> {
     match &auth.role {
         AuthRole::WebAdmin | AuthRole::MasterApi => Ok(()),
         AuthRole::ScopedApi(_) => Err(AppError::Forbidden(
-            "Endpoint ini memerlukan API Key akses penuh atau login Dashboard".to_string(),
+            "This endpoint requires a full-access (master) API Key or Web Dashboard login".to_string(),
         )),
     }
 }
@@ -190,7 +190,7 @@ async fn require_auth(
         {
             if !rec.enabled {
                 return Err(AppError::Unauthorized(
-                    "API Key sedang dinonaktifkan".to_string(),
+                    "API Key is disabled".to_string(),
                 ));
             }
             let now = Utc::now().to_rfc3339();
@@ -245,7 +245,7 @@ async fn require_auth(
     }
 
     Err(AppError::Unauthorized(
-        "Autentikasi diperlukan: login Dashboard Web dengan password atau kirim API Key di header X-API-Key / Authorization: Bearer"
+        "Authentication required: log in to the Web Dashboard with your password or pass an API Key in X-API-Key / Authorization: Bearer"
             .to_string(),
     ))
 }
@@ -258,7 +258,7 @@ async fn serve_spa(uri: Uri) -> Response {
         return (
             StatusCode::NOT_FOUND,
             axum::Json(serde_json::json!({
-                "error": { "code": "NOT_FOUND", "message": "Endpoint API tidak ditemukan" }
+                "error": { "code": "NOT_FOUND", "message": "API endpoint not found" }
             })),
         )
             .into_response();
@@ -279,7 +279,7 @@ async fn serve_spa(uri: Uri) -> Response {
         Some(index) => asset_response("index.html", index.data.into_owned()),
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
-            "Frontend belum dibuild (web/dist/index.html tidak ditemukan)",
+            "Frontend has not been built yet (web/dist/index.html not found)",
         )
             .into_response(),
     }
@@ -630,7 +630,7 @@ mod tests {
             "/api/messages",
             Some(json!({
                 "phone": "081234567890",
-                "message": "Tes pengirim nomor",
+                "message": "Test sender number",
                 "device_id": "08222000333",
                 "auto_failover": true
             })),
@@ -870,7 +870,7 @@ mod tests {
             "/api/messages",
             Some(json!({
                 "phone": "081234567890",
-                "message": "Halo dari key CS",
+                "message": "Hello from CS key",
                 "auto_failover": true
             })),
             Some(&key_single_raw),

@@ -18,9 +18,9 @@ interface QueuePanelProps {
 }
 
 const STATUS_TABS = [
-  { key: 'all', label: 'Semua Antri' },
-  { key: 'queued', label: 'Menunggu' },
-  { key: 'processing', label: 'Mengirim' },
+  { key: 'all', label: 'All Queued' },
+  { key: 'queued', label: 'Waiting' },
+  { key: 'processing', label: 'Sending' },
 ];
 
 function badgeTone(status: string): string {
@@ -94,24 +94,24 @@ export function QueuePanel({
     try {
       if (worker?.queue_paused) {
         await api.resumeQueue();
-        notify('success', 'Antrian dilanjutkan', 'Dispatcher aktif kembali.');
+        notify('success', 'Queue resumed', 'Dispatcher is active again.');
       } else {
         await api.pauseQueue();
-        notify('info', 'Antrian dijeda', 'Pengiriman pesan baru dihentikan sementara.');
+        notify('info', 'Queue paused', 'New outbound dispatches are temporarily paused.');
       }
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal mengubah status antrian', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to update queue state', err instanceof Error ? err.message : undefined);
     }
   };
 
   const handleRetryFailed = async () => {
     try {
       const res = await api.retryFailed();
-      notify('success', 'Retry dijalankan', `${res.requeued} pesan gagal dimasukkan ke antrian.`);
+      notify('success', 'Retry started', `${res.requeued} failed messages requeued.`);
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal retry massal', err instanceof Error ? err.message : undefined);
+      notify('error', 'Bulk retry failed', err instanceof Error ? err.message : undefined);
     }
   };
 
@@ -119,10 +119,10 @@ export function QueuePanel({
     setConfirmClearOpen(false);
     try {
       const res = await api.clearFinished();
-      notify('info', 'Riwayat dibersihkan', `${res.deleted} pesan selesai dihapus.`);
+      notify('info', 'History cleared', `${res.deleted} finished messages removed.`);
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal membersihkan riwayat', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to clear history', err instanceof Error ? err.message : undefined);
     }
   };
 
@@ -134,7 +134,7 @@ export function QueuePanel({
       else await api.deleteMessage(id);
       onRefresh();
     } catch (err) {
-      notify('error', 'Aksi pesan gagal', err instanceof Error ? err.message : undefined);
+      notify('error', 'Message action failed', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -142,27 +142,27 @@ export function QueuePanel({
 
   return (
     <>
-      <section className="worker-banner" aria-label="Status dispatcher">
+      <section className="worker-banner" aria-label="Dispatcher status">
         <div className="worker-banner-info">
           <span className={`status-pill ${workerBadgeTone(worker?.state ?? 'idle')}`}>
             <span className="dot" aria-hidden="true" />
-            {worker?.state ?? 'memuat'}
+            {worker?.state ?? 'loading'}
           </span>
           <div className="worker-banner-text">
-            <strong>{worker?.detail ?? 'Memuat status worker...'}</strong>
+            <strong>{worker?.detail ?? 'Loading worker status...'}</strong>
             <span>
-              {countdown ? `Aksi berikutnya dalam ${countdown}` : 'Siap memproses antrian sesuai aturan anti-ban'}
-              {worker && !worker.within_active_hours ? ' · Sedang di luar jam kirim aktif' : ''}
+              {countdown ? `Next action in ${countdown}` : 'Ready to process queue according to anti-ban rules'}
+              {worker && !worker.within_active_hours ? ' · Currently outside active hours' : ''}
             </span>
           </div>
         </div>
         <div className="row-actions">
           <button type="button" className="btn btn-sm" onClick={handlePauseToggle}>
-            {worker?.queue_paused ? 'Lanjutkan Antrian' : 'Jeda Antrian'}
+            {worker?.queue_paused ? 'Resume Queue' : 'Pause Queue'}
           </button>
           {(stats?.counts.failed ?? 0) > 0 ? (
             <button type="button" className="btn btn-sm btn-warn" onClick={handleRetryFailed}>
-              Retry Semua Gagal ({stats?.counts.failed})
+              Retry All Failed ({stats?.counts.failed})
             </button>
           ) : null}
           <button
@@ -170,33 +170,33 @@ export function QueuePanel({
             className="btn btn-sm"
             onClick={() => setConfirmClearOpen(true)}
           >
-            Bersihkan Selesai
+            Clear Finished
           </button>
         </div>
       </section>
 
-      <section className="stats-grid" aria-label="Ringkasan statistik">
+      <section className="stats-grid" aria-label="Queue statistics">
         <div className="stat-card">
-          <p className="stat-label">Dalam Antrian</p>
+          <p className="stat-label">In Queue</p>
           <p className="stat-value">{(stats?.counts.queued ?? 0) + (stats?.counts.processing ?? 0)}</p>
-          <p className="stat-meta">{stats?.counts.processing ?? 0} sedang diproses</p>
+          <p className="stat-meta">{stats?.counts.processing ?? 0} currently sending</p>
         </div>
         <div className="stat-card">
-          <p className="stat-label">Terkirim Hari Ini</p>
+          <p className="stat-label">Sent Today</p>
           <p className="stat-value">{stats?.counts.sent_today ?? 0}</p>
-          <p className="stat-meta">Total historis: {stats?.counts.sent ?? 0}</p>
+          <p className="stat-meta">Historical total: {stats?.counts.sent ?? 0}</p>
         </div>
         <div className="stat-card">
-          <p className="stat-label">Gagal / Dilewati</p>
+          <p className="stat-label">Failed / Skipped</p>
           <p className="stat-value">{(stats?.counts.failed ?? 0) + (stats?.counts.skipped ?? 0)}</p>
-          <p className="stat-meta">{stats?.counts.cancelled ?? 0} dibatalkan</p>
+          <p className="stat-meta">{stats?.counts.cancelled ?? 0} cancelled</p>
         </div>
         <div className="stat-card">
-          <p className="stat-label">Perangkat WA Siap</p>
+          <p className="stat-label">Ready WA Devices</p>
           <p className="stat-value">
             {stats?.devices_ready ?? 0} / {stats?.devices_total ?? 0}
           </p>
-          <p className="stat-meta">{stats?.active_campaigns ?? 0} campaign aktif</p>
+          <p className="stat-meta">{stats?.active_campaigns ?? 0} active campaigns</p>
         </div>
       </section>
 
@@ -204,16 +204,16 @@ export function QueuePanel({
         <div className="card-header">
           <div>
             <h2 id={tableCaptionId} className="card-title">
-              Antrian Pengiriman Aktif ({totalMessages})
+              Active Outbound Queue ({totalMessages})
             </h2>
             <p className="card-subtitle">
-              Mode Pass-Through Anti-Ban: hanya menampilkan item yang sedang menunggu jeda/jadwal kirim. Isi pesan tidak disimpan dan otomatis dihapus setelah selesai.
+              Anti-Ban Pass-Through Mode: shows only items waiting for delay/schedule. Message content is never stored and is automatically deleted upon completion.
             </p>
           </div>
         </div>
 
         <div className="toolbar">
-          <div className="filter-pills" role="group" aria-label="Filter status pesan">
+          <div className="filter-pills" role="group" aria-label="Filter message status">
             {STATUS_TABS.map((tab) => (
               <button
                 key={tab.key}
@@ -238,12 +238,12 @@ export function QueuePanel({
               }}
             >
               <label htmlFor="queue-search" className="visually-hidden">
-                Cari nomor tujuan
+                Search recipient number
               </label>
               <input
                 id="queue-search"
                 type="search"
-                placeholder="Cari nomor tujuan..."
+                placeholder="Search recipient number..."
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -257,7 +257,7 @@ export function QueuePanel({
                 }}
               />
               <button type="submit" className="btn btn-sm">
-                Cari
+                Search
               </button>
             </form>
           </search>
@@ -265,7 +265,7 @@ export function QueuePanel({
 
         {messages.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', margin: '1rem 0' }}>
-            Tidak ada item dalam antrian saat ini.
+            No items currently in queue.
           </p>
         ) : (
           <div
@@ -279,23 +279,23 @@ export function QueuePanel({
               style={
                 {
                   '--col-2': '"Status"',
-                  '--col-3': '"Tipe & Info"',
-                  '--col-4': '"Prioritas"',
+                  '--col-3': '"Type & Info"',
+                  '--col-4': '"Priority"',
                   '--col-5': '"Device"',
-                  '--col-6': '"Jadwal"',
-                  '--col-7': '"Aksi"',
+                  '--col-6': '"Scheduled"',
+                  '--col-7': '"Actions"',
                 } as React.CSSProperties
               }
             >
               <thead>
                 <tr>
-                  <th style={{ inlineSize: '165px' }}>Tujuan</th>
+                  <th style={{ inlineSize: '165px' }}>Recipient</th>
                   <th style={{ inlineSize: '115px' }}>Status</th>
-                  <th>Tipe &amp; Catatan</th>
-                  <th style={{ inlineSize: '115px' }}>Prioritas</th>
+                  <th>Type &amp; Notes</th>
+                  <th style={{ inlineSize: '115px' }}>Priority</th>
                   <th style={{ inlineSize: '130px' }}>Device</th>
-                  <th style={{ inlineSize: '165px' }}>Jadwal</th>
-                  <th style={{ inlineSize: '150px' }}>Aksi</th>
+                  <th style={{ inlineSize: '165px' }}>Scheduled</th>
+                  <th style={{ inlineSize: '150px' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -311,7 +311,7 @@ export function QueuePanel({
                     </td>
                     <td>
                       <div className="single-line mono" style={{ fontSize: '0.82rem' }}>
-                        [{m.message_type}] {m.attempts > 0 ? `· percobaan ${m.attempts}/${m.max_attempts}` : '· isi tidak disimpan'}
+                        [{m.message_type}] {m.attempts > 0 ? `· attempt ${m.attempts}/${m.max_attempts}` : '· body not stored'}
                       </div>
                       {m.last_error ? (
                         <div className="single-line" style={{ color: 'var(--danger)', fontSize: '0.78rem' }}>
@@ -334,7 +334,7 @@ export function QueuePanel({
                           className="btn btn-sm"
                           onClick={() => setSelectedMsg(m)}
                         >
-                          Detail
+                          Details
                         </button>
                         {m.status === 'failed' || m.status === 'cancelled' || m.status === 'skipped' ? (
                           <button
@@ -353,7 +353,7 @@ export function QueuePanel({
                             disabled={busyId === m.id}
                             onClick={() => handleRowAction(m.id, 'cancel')}
                           >
-                            Batal
+                            Cancel
                           </button>
                         ) : null}
                         {m.status !== 'processing' && m.status !== 'queued' ? (
@@ -363,7 +363,7 @@ export function QueuePanel({
                             disabled={busyId === m.id}
                             onClick={() => handleRowAction(m.id, 'delete')}
                           >
-                            Hapus
+                            Delete
                           </button>
                         ) : null}
                       </div>
@@ -380,9 +380,9 @@ export function QueuePanel({
 
       <ConfirmDialog
         open={confirmClearOpen}
-        title="Bersihkan riwayat selesai?"
-        description="Semua pesan dengan status Terkirim, Dibatalkan, atau Dilewati akan dihapus dari daftar. Pesan yang masih mengantri tetap aman."
-        confirmLabel="Ya, Bersihkan"
+        title="Clear finished items?"
+        description="All messages with Sent, Cancelled, or Skipped status will be removed from the list. Queued messages remain untouched."
+        confirmLabel="Yes, Clear"
         onConfirm={handleClearFinished}
         onCancel={() => setConfirmClearOpen(false)}
       />

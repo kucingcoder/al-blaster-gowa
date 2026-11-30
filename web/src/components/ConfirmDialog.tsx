@@ -13,7 +13,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
-  confirmLabel = 'Ya, Lanjutkan',
+  confirmLabel = 'Yes, Continue',
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -58,7 +58,7 @@ export function ConfirmDialog({
       </div>
       <form method="dialog" className="dialog-footer">
         <button type="submit" value="cancel" className="btn" autoFocus>
-          Batal
+          Cancel
         </button>
         <button type="submit" value="confirm" className="btn btn-danger">
           {confirmLabel}

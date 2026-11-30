@@ -11,18 +11,18 @@ export function LogsPanel({ logs, onRefresh }: LogsPanelProps) {
     <section className="card">
       <div className="card-header">
         <div>
-          <h2 className="card-title">Log Aktivitas &amp; Anti-Ban</h2>
+          <h2 className="card-title">Activity &amp; Anti-Ban Logs</h2>
           <p className="card-subtitle">
-            Rekaman batch cooldown, timelock WhatsApp, retry backoff, dan aktivitas perangkat.
+            History of batch cooldowns, WhatsApp timelocks, retry backoffs, and device events.
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={onRefresh}>
-          Muat Ulang
+          Refresh
         </button>
       </div>
 
       {logs.length === 0 ? (
-        <p style={{ color: 'var(--text-muted)' }}>Belum ada log aktivitas tercatat.</p>
+        <p style={{ color: 'var(--text-muted)' }}>No activity logs recorded yet.</p>
       ) : (
         <div className="form-stack">
           {logs.map((log) => (

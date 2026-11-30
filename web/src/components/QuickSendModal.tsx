@@ -27,7 +27,7 @@ export function QuickSendModal({
   const [nameVar, setNameVar] = useState('');
   const [messageType, setMessageType] = useState<'text' | 'image' | 'file'>('text');
   const [mediaUrl, setMediaUrl] = useState('');
-  const [message, setMessage] = useState('{Halo|Hai} {{name}}, ini pesan uji dari al-blaster.');
+  const [message, setMessage] = useState('{Hello|Hi} {{name}}, this is a test message from al-blaster.');
   const [priority, setPriority] = useState(0);
   const [bypassHours, setBypassHours] = useState(false);
   const [deviceId, setDeviceId] = useState('');
@@ -93,13 +93,13 @@ export function QuickSendModal({
         auto_failover: autoFailover,
         scheduled_at,
       });
-      notify('success', 'Pesan masuk antrian', `Tujuan ${phone.trim()} siap diproses worker.`);
+      notify('success', 'Message queued', `Recipient ${phone.trim()} is ready for dispatch.`);
       setPhone('');
       setFormError('');
       onQueued();
       dialogRef.current?.close();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Gagal memasukkan pesan ke antrian');
+      setFormError(err instanceof Error ? err.message : 'Failed to enqueue message');
     } finally {
       setSubmitting(false);
     }
@@ -108,14 +108,14 @@ export function QuickSendModal({
   return (
     <dialog ref={dialogRef} aria-labelledby={titleId} {...({ closedby: 'closerequest' } as Record<string, string>)}>
       <div className="dialog-header">
-        <h1 id={titleId}>Kirim Pesan ke Antrian</h1>
+        <h1 id={titleId}>Send Message to Queue</h1>
         <button
           type="button"
           className="btn btn-sm"
-          aria-label="Tutup dialog"
+          aria-label="Close dialog"
           onClick={() => dialogRef.current?.close()}
         >
-          Tutup
+          Close
         </button>
       </div>
 
@@ -130,10 +130,10 @@ export function QuickSendModal({
           <div className="form-grid">
             <div className="field">
               <label htmlFor="qs-phone">
-                Nomor WhatsApp / JID Grup <span aria-hidden="true">*</span>
+                WhatsApp Number / Group JID <span aria-hidden="true">*</span>
               </label>
               <span id="qs-phone-hint" className="hint">
-                Contoh: 081234567890, 62812..., atau ...@g.us
+                Examples: 15550101234, +447911123456, or ...@g.us
               </span>
               <input
                 id="qs-phone"
@@ -155,14 +155,14 @@ export function QuickSendModal({
                 onBlur={(e) => setPhoneInvalid(!e.target.validity.valid)}
               />
               <span id={phoneErrorId} className="error-msg">
-                <span role="img" aria-label="Error">!</span> Masukkan nomor WhatsApp atau JID grup.
+                <span role="img" aria-label="Error">!</span> Enter a WhatsApp number or group JID.
               </span>
             </div>
 
             <div className="field">
-              <label htmlFor="qs-name-var">Variabel {'{{name}}'} (opsional)</label>
+              <label htmlFor="qs-name-var">Variable {'{{name}}'} (optional)</label>
               <span id="qs-name-hint" className="hint">
-                Otomatis menggantikan placeholder {'{{name}}'} pada teks
+                Automatically replaces {'{{name}}'} in message text
               </span>
               <input
                 id="qs-name-var"
@@ -177,30 +177,30 @@ export function QuickSendModal({
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="qs-type">Tipe Pesan</label>
+              <label htmlFor="qs-type">Message Type</label>
               <select
                 id="qs-type"
                 name="message_type"
                 value={messageType}
                 onChange={(e) => setMessageType(e.target.value as 'text' | 'image' | 'file')}
               >
-                <option value="text">Teks</option>
-                <option value="image">Gambar (URL)</option>
-                <option value="file">Dokumen / File (URL)</option>
+                <option value="text">Text</option>
+                <option value="image">Image (URL)</option>
+                <option value="file">Document / File (URL)</option>
               </select>
             </div>
 
             <div className="field">
-              <label htmlFor="qs-priority">Prioritas Antrian</label>
+              <label htmlFor="qs-priority">Queue Priority</label>
               <select
                 id="qs-priority"
                 name="priority"
                 value={priority}
                 onChange={(e) => setPriority(Number(e.target.value))}
               >
-                <option value={0}>Normal (0) — Blast standar</option>
-                <option value={5}>Tinggi (5) — Notifikasi penting</option>
-                <option value={10}>Urgent / OTP (10) — Jalur cepat</option>
+                <option value={0}>Normal (0) — Standard blast</option>
+                <option value={5}>High (5) — Important notification</option>
+                <option value={10}>Urgent / OTP (10) — Fast lane</option>
               </select>
             </div>
           </div>
@@ -208,10 +208,10 @@ export function QuickSendModal({
           {messageType !== 'text' ? (
             <div className="field">
               <label htmlFor="qs-media-url">
-                URL Media ({messageType === 'image' ? 'Gambar' : 'File'}) <span aria-hidden="true">*</span>
+                Media URL ({messageType === 'image' ? 'Image' : 'File'}) <span aria-hidden="true">*</span>
               </label>
               <span id="qs-media-hint" className="hint">
-                URL publik media yang dapat diunduh server al-blaster (http:// atau https://)
+                Public media URL downloadable by the al-blaster server (http:// or https://)
               </span>
               <input
                 id="qs-media-url"
@@ -230,7 +230,7 @@ export function QuickSendModal({
 
           <div className="field">
             <label htmlFor="qs-message">
-              {messageType === 'text' ? 'Isi Pesan' : 'Caption'} (mendukung Spintax {'{A|B}'})
+              {messageType === 'text' ? 'Message Body' : 'Caption'} (supports Spintax {'{A|B}'})
             </label>
             <textarea
               id="qs-message"
@@ -246,25 +246,25 @@ export function QuickSendModal({
               onBlur={(e) => setMsgInvalid(messageType === 'text' && !e.target.validity.valid)}
             />
             <span id={msgErrorId} className="error-msg">
-              <span role="img" aria-label="Error">!</span> Isi pesan teks wajib diisi.
+              <span role="img" aria-label="Error">!</span> Text message body is required.
             </span>
           </div>
 
           <div className="preview-box">
-            <strong>Preview Hasil Render:</strong>
-            <div>{previewText || '(kosong)'}</div>
+            <strong>Rendered Preview:</strong>
+            <div>{previewText || '(empty)'}</div>
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="qs-device">Perangkat / Nomor Pengirim</label>
+              <label htmlFor="qs-device">Sender Device / Number</label>
               <select
                 id="qs-device"
                 name="device_id"
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
               >
-                <option value="">Default Sistem (Nomor/Akun Default)</option>
+                <option value="">System Default (Default Number/Device)</option>
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
@@ -274,7 +274,7 @@ export function QuickSendModal({
             </div>
 
             <div className="field">
-              <label htmlFor="qs-schedule">Jadwalkan Kirim (opsional)</label>
+              <label htmlFor="qs-schedule">Schedule Send (optional)</label>
               <input
                 id="qs-schedule"
                 name="scheduled_at"
@@ -293,7 +293,7 @@ export function QuickSendModal({
               onChange={(e) => setAutoFailover(e.target.checked)}
             />
             <label htmlFor="qs-failover">
-              Ganti nomor otomatis jika perangkat utama bermasalah (terputus, timelock, error, atau kuota habis)
+              Auto-failover to another device if primary device has issues (disconnected, timelock, errors, or daily quota reached)
             </label>
           </div>
 
@@ -305,7 +305,7 @@ export function QuickSendModal({
               onChange={(e) => setBypassHours(e.target.checked)}
             />
             <label htmlFor="qs-bypass">
-              Kirim di luar jam aktif jika dibutuhkan (bypass active hours)
+              Send outside active hours if needed (bypass active hours)
             </label>
           </div>
         </div>
@@ -316,10 +316,10 @@ export function QuickSendModal({
             className="btn"
             onClick={() => dialogRef.current?.close()}
           >
-            Batal
+            Cancel
           </button>
           <button type="submit" className="btn btn-primary" disabled={submitting}>
-            {submitting ? 'Memasukkan...' : 'Masukkan ke Antrian'}
+            {submitting ? 'Enqueueing...' : 'Enqueue Message'}
           </button>
         </div>
       </form>

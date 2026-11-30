@@ -67,10 +67,10 @@ export function DevicesPanel({
     setSyncing(true);
     try {
       const list = await api.syncDevices();
-      notify('success', 'Status diperbarui', `${list.length} perangkat WhatsApp terdaftar.`);
+      notify('success', 'Status refreshed', `${list.length} WhatsApp devices registered.`);
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal memperbarui status', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to refresh status', err instanceof Error ? err.message : undefined);
     } finally {
       setSyncing(false);
     }
@@ -95,12 +95,12 @@ export function DevicesPanel({
       setShowAddForm(false);
       notify(
         'success',
-        'Perangkat ditambahkan',
-        'Silakan scan QR code atau gunakan kode pairing 8 karakter.',
+        'Device added',
+        'Scan the QR code or use the 8-character pairing code.',
       );
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal menambah perangkat', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to add device', err instanceof Error ? err.message : undefined);
     } finally {
       setCreating(false);
     }
@@ -112,10 +112,10 @@ export function DevicesPanel({
     try {
       const snap = await api.connectDevice(id);
       onPairingSnapshot(snap);
-      notify('info', 'Menghubungkan ke WhatsApp...', 'Menunggu QR / kode pairing siap.');
+      notify('info', 'Connecting to WhatsApp...', 'Waiting for QR / pairing code.');
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal menyambungkan', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to connect', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -126,10 +126,10 @@ export function DevicesPanel({
     try {
       await api.disconnectDevice(id);
       setOpenPairingMap((prev) => ({ ...prev, [id]: false }));
-      notify('info', 'Sesi diputus sementara', 'Kredensial session tetap tersimpan.');
+      notify('info', 'Session disconnected', 'Session credentials remain saved.');
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal memutus sesi', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to disconnect session', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -138,7 +138,7 @@ export function DevicesPanel({
   const handleLogout = async (d: Device) => {
     if (
       !window.confirm(
-        `Logout WhatsApp untuk "${d.label || d.id}"? Anda perlu scan QR / pairing ulang untuk memakai akun ini lagi.`,
+        `Log out WhatsApp for "${d.label || d.id}"? You will need to scan QR / pair again to use this account.`,
       )
     ) {
       return;
@@ -147,10 +147,10 @@ export function DevicesPanel({
     try {
       await api.logoutDevice(d.id);
       setOpenPairingMap((prev) => ({ ...prev, [d.id]: false }));
-      notify('success', 'Perangkat berhasil logout');
+      notify('success', 'Device logged out');
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal logout perangkat', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to log out device', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -159,7 +159,7 @@ export function DevicesPanel({
   const handleDelete = async (d: Device) => {
     if (
       !window.confirm(
-        `Hapus permanen perangkat "${d.label || d.id}" beserta database session-nya?`,
+        `Permanently delete device "${d.label || d.id}" and its session database?`,
       )
     ) {
       return;
@@ -167,10 +167,10 @@ export function DevicesPanel({
     setBusyId(d.id);
     try {
       await api.deleteDevice(d.id);
-      notify('success', 'Perangkat dihapus');
+      notify('success', 'Device deleted');
       onRefresh();
     } catch (err) {
-      notify('error', 'Gagal menghapus perangkat', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to delete device', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -179,7 +179,7 @@ export function DevicesPanel({
   const handleRequestPairCode = async (id: string) => {
     const phone = (pairPhoneDrafts[id] ?? '').trim();
     if (!phone) {
-      notify('error', 'Nomor HP kosong', 'Masukkan nomor WhatsApp target (mis. 081234567890).');
+      notify('error', 'Phone number is empty', 'Enter target WhatsApp phone number (with country code, e.g. 15550101234).');
       return;
     }
     setPairBusyId(id);
@@ -187,9 +187,9 @@ export function DevicesPanel({
     try {
       const res = await api.pairCodeDevice(id, { phone_number: phone });
       if (res.pairing) onPairingSnapshot(res.pairing);
-      notify('success', `Kode pairing: ${res.pairing_code}`, 'Masukkan di WhatsApp HP -> Perangkat Tertaut.');
+      notify('success', `Pairing code: ${res.pairing_code}`, 'Enter in WhatsApp Mobile -> Linked Devices.');
     } catch (err) {
-      notify('error', 'Gagal membuat kode pairing', err instanceof Error ? err.message : undefined);
+      notify('error', 'Failed to request pairing code', err instanceof Error ? err.message : undefined);
     } finally {
       setPairBusyId(null);
     }
@@ -198,9 +198,9 @@ export function DevicesPanel({
   const copyPairCode = async (code: string) => {
     try {
       await navigator.clipboard?.writeText(code);
-      notify('success', 'Kode pairing disalin', code);
+      notify('success', 'Pairing code copied', code);
     } catch {
-      notify('info', 'Salin manual kode pairing', code);
+      notify('info', 'Copy pairing code manually', code);
     }
   };
 
@@ -215,7 +215,7 @@ export function DevicesPanel({
       notify('success', toastTitle);
       onRefresh();
     } catch (err) {
-      notify('error', 'Update perangkat gagal', err instanceof Error ? err.message : undefined);
+      notify('error', 'Device update failed', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -225,9 +225,9 @@ export function DevicesPanel({
     <div className="form-stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Perangkat WhatsApp &amp; Webhook</h1>
+          <h1 className="page-title">WhatsApp Devices &amp; Webhooks</h1>
           <p className="page-subtitle">
-            Kelola akun WA multi-device secara mandiri, scan QR / Pairing Code, serta atur Webhook pesan masuk &amp; API Key per nomor.
+            Manage standalone multi-device WhatsApp accounts, scan QR / Pairing Codes, and configure inbound Webhooks &amp; scoped API Keys per number.
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -236,7 +236,7 @@ export function DevicesPanel({
             className="btn btn-primary"
             onClick={() => setShowAddForm((v) => !v)}
           >
-            {showAddForm ? 'Tutup Form' : '+ Tambah Perangkat WA'}
+            {showAddForm ? 'Close Form' : '+ Add WA Device'}
           </button>
           <button
             type="button"
@@ -244,7 +244,7 @@ export function DevicesPanel({
             disabled={syncing}
             onClick={handleSync}
           >
-            {syncing ? 'Memperbarui...' : 'Segarkan Status'}
+            {syncing ? 'Refreshing...' : 'Refresh Status'}
           </button>
         </div>
       </div>
@@ -261,37 +261,37 @@ export function DevicesPanel({
             }}
             className="form-stack"
           >
-            <strong style={{ fontSize: '0.95rem' }}>Tambah Slot Akun WhatsApp Baru</strong>
+            <strong style={{ fontSize: '0.95rem' }}>Add New WhatsApp Account Slot</strong>
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="new-dev-label">Label / Nama Perangkat</label>
+                <label htmlFor="new-dev-label">Device Label / Name</label>
                 <input
                   id="new-dev-label"
                   type="text"
-                  placeholder="Mis. WA Utama / CS 1"
+                  placeholder="e.g. Primary WA / Support 1"
                   value={newLabel}
                   onChange={(e) => setNewLabel(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="new-dev-id">ID Perangkat (opsional)</label>
-                <span className="hint">Huruf, angka, &lsquo;-&rsquo; atau &lsquo;_&rsquo; (kosong = otomatis)</span>
+                <label htmlFor="new-dev-id">Device ID (optional)</label>
+                <span className="hint">Letters, digits, &lsquo;-&rsquo; or &lsquo;_&rsquo; (blank = auto-generated)</span>
                 <input
                   id="new-dev-id"
                   type="text"
                   className="mono"
-                  placeholder="Mis. wa-utama"
+                  placeholder="e.g. wa-primary"
                   value={newId}
                   onChange={(e) => setNewId(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="new-dev-phone">Nomor HP untuk Pairing Code (opsional)</label>
-                <span className="hint">Isi jika ingin langsung membuat kode pairing 8 digit</span>
+                <label htmlFor="new-dev-phone">Phone Number for Pairing Code (optional)</label>
+                <span className="hint">Fill in to immediately request an 8-digit pairing code</span>
                 <input
                   id="new-dev-phone"
                   type="text"
-                  placeholder="Mis. 081234567890"
+                  placeholder="e.g. 15550101234"
                   value={newPairPhone}
                   onChange={(e) => setNewPairPhone(e.target.value)}
                 />
@@ -299,14 +299,14 @@ export function DevicesPanel({
             </div>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button type="submit" className="btn btn-primary" disabled={creating}>
-                {creating ? 'Menyiapkan Sesi...' : 'Buat & Mulai Pairing'}
+                {creating ? 'Starting Session...' : 'Create & Start Pairing'}
               </button>
               <button
                 type="button"
                 className="btn"
                 onClick={() => setShowAddForm(false)}
               >
-                Batal
+                Cancel
               </button>
             </div>
           </form>
@@ -314,7 +314,7 @@ export function DevicesPanel({
 
         {devices.length === 0 ? (
           <div style={{ color: 'var(--text-muted)', paddingBlock: '1rem' }}>
-            Belum ada akun WhatsApp yang ditambahkan. Klik <strong>+ Tambah Perangkat WA</strong> di atas, lalu scan QR code atau masukkan kode pairing 8 digit dari aplikasi WhatsApp Anda.
+            No WhatsApp accounts added yet. Click <strong>+ Add WA Device</strong> above, then scan the QR code or enter the 8-digit pairing code in your WhatsApp app.
           </div>
         ) : (
           <div className="two-col-grid">
@@ -387,7 +387,7 @@ export function DevicesPanel({
                     >
                       <span className="dot" aria-hidden="true" />
                       {!d.enabled
-                        ? 'Nonaktif'
+                        ? 'Disabled'
                         : hasTimelock
                           ? 'Timelock'
                           : hasCooldown
@@ -399,7 +399,7 @@ export function DevicesPanel({
                   {/* Per-Device API Key & Webhook Status Strip */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.65rem' }}>
                     <span className={`status-pill ${d.webhook_enabled ? 'ok' : 'neutral'}`}>
-                      Webhook: {d.webhook_enabled ? 'Aktif' : 'Off'}
+                      Webhook: {d.webhook_enabled ? 'Enabled' : 'Off'}
                     </span>
                     {(() => {
                       const scopedCount = apiKeys.filter(
@@ -410,7 +410,7 @@ export function DevicesPanel({
                       ).length;
                       return (
                         <span className={`status-pill ${scopedCount > 0 ? 'coral' : 'neutral'}`}>
-                          API Key Khusus: {scopedCount > 0 ? `${scopedCount} aktif` : 'Belum'}
+                          Scoped API Keys: {scopedCount > 0 ? `${scopedCount} active` : 'None'}
                         </span>
                       );
                     })()}
@@ -441,7 +441,7 @@ export function DevicesPanel({
                         }}
                       >
                         <strong style={{ fontSize: '0.9rem' }}>
-                          Tautkan WhatsApp ({snap ? statusLabel(snap.status) : 'Menyiapkan'})
+                          Link WhatsApp ({snap ? statusLabel(snap.status) : 'Preparing'})
                         </strong>
                         <button
                           type="button"
@@ -450,7 +450,7 @@ export function DevicesPanel({
                             setOpenPairingMap((prev) => ({ ...prev, [d.id]: false }))
                           }
                         >
-                          Sembunyikan
+                          Hide
                         </button>
                       </div>
 
@@ -469,12 +469,12 @@ export function DevicesPanel({
                             }}
                           />
                           <span className="hint" style={{ textAlign: 'center' }}>
-                            Buka WhatsApp di HP &rarr; Perangkat Tertaut &rarr; Tautkan perangkat, lalu scan QR ini.
+                            Open WhatsApp on your phone &rarr; Linked Devices &rarr; Link a device, then scan this QR code.
                           </span>
                         </div>
                       ) : snap?.status === 'connecting' ? (
                         <p className="hint" style={{ margin: 0 }}>
-                          Menghubungkan ke server WhatsApp dan membuat QR code...
+                          Connecting to WhatsApp servers and generating QR code...
                         </p>
                       ) : null}
 
@@ -493,7 +493,7 @@ export function DevicesPanel({
                         >
                           <div>
                             <div className="hint" style={{ marginBottom: '0.15rem' }}>
-                              Kode Pairing 8 Karakter:
+                              8-Character Pairing Code:
                             </div>
                             <strong
                               className="mono"
@@ -507,7 +507,7 @@ export function DevicesPanel({
                             className="btn btn-sm"
                             onClick={() => void copyPairCode(snap.pair_code!)}
                           >
-                            Salin
+                            Copy
                           </button>
                         </div>
                       ) : null}
@@ -520,13 +520,13 @@ export function DevicesPanel({
 
                       <div className="field" style={{ marginBottom: 0 }}>
                         <label htmlFor={`pair-phone-${d.id}`} style={{ fontSize: '0.8rem' }}>
-                          Atau tautkan memakai nomor HP (tanpa scan QR)
+                          Or link using phone number (no QR scan)
                         </label>
                         <div style={{ display: 'flex', gap: '0.45rem' }}>
                           <input
                             id={`pair-phone-${d.id}`}
                             type="text"
-                            placeholder="081234567890"
+                            placeholder="15550101234"
                             value={pairPhoneDrafts[d.id] ?? ''}
                             onChange={(e) =>
                               setPairPhoneDrafts((prev) => ({
@@ -541,7 +541,7 @@ export function DevicesPanel({
                             disabled={pairBusyId === d.id}
                             onClick={() => void handleRequestPairCode(d.id)}
                           >
-                            {pairBusyId === d.id ? 'Meminta...' : 'Minta Kode'}
+                            {pairBusyId === d.id ? 'Requesting...' : 'Request Code'}
                           </button>
                         </div>
                       </div>
@@ -557,9 +557,9 @@ export function DevicesPanel({
                         marginBottom: '0.3rem',
                       }}
                     >
-                      <span>Kuota Hari Ini</span>
+                      <span>Today&apos;s Quota</span>
                       <strong>
-                        {d.sent_today} / {effectiveLimit > 0 ? effectiveLimit : 'Tanpa Batas'}
+                        {d.sent_today} / {effectiveLimit > 0 ? effectiveLimit : 'Unlimited'}
                       </strong>
                     </div>
                     <div className="progress-track">
@@ -572,30 +572,30 @@ export function DevicesPanel({
                         marginTop: '0.35rem',
                       }}
                     >
-                      Batch saat ini: {d.batch_sent_count} / {settings?.batch_size ?? 20} · Terakhir kirim:{' '}
+                      Current batch: {d.batch_sent_count} / {settings?.batch_size ?? 20} · Last sent:{' '}
                       {formatTimestamp(d.last_sent_at)}
                     </div>
                   </div>
 
                   {hasCooldown ? (
                     <div className="status-pill warn" style={{ marginBottom: '0.6rem' }}>
-                      Cooldown hingga {formatTimestamp(d.cooldown_until)}
+                      Cooldown until {formatTimestamp(d.cooldown_until)}
                     </div>
                   ) : null}
                   {hasTimelock ? (
                     <div className="status-pill danger" style={{ marginBottom: '0.6rem' }}>
-                      Timelock hingga {formatTimestamp(d.timelock_until)}
+                      Timelock until {formatTimestamp(d.timelock_until)}
                     </div>
                   ) : null}
                   {d.last_error ? (
                     <div style={{ fontSize: '0.8rem', color: 'var(--danger)', marginBottom: '0.6rem' }}>
-                      Error terakhir ({d.consecutive_errors}x): {d.last_error}
+                      Last error ({d.consecutive_errors}x): {d.last_error}
                     </div>
                   ) : null}
 
                   <div className="field" style={{ marginBottom: '0.75rem' }}>
                     <label htmlFor={`cap-${d.id}`}>
-                      Override Batas Harian (kosong = ikuti global)
+                      Daily Limit Override (blank = use global)
                     </label>
                     <div style={{ display: 'flex', gap: '0.45rem' }}>
                       <input
@@ -617,11 +617,11 @@ export function DevicesPanel({
                           void patchDevice(
                             d.id,
                             { daily_limit_override: parsed },
-                            'Kuota perangkat diperbarui',
+                            'Device quota updated',
                           );
                         }}
                       >
-                        Simpan
+                        Save
                       </button>
                     </div>
                   </div>
@@ -634,7 +634,7 @@ export function DevicesPanel({
                         disabled={isBusy}
                         onClick={() => void handleConnect(d.id)}
                       >
-                        {snap?.qr_svg ? 'Muat Ulang QR' : 'Sambungkan / QR'}
+                        {snap?.qr_svg ? 'Reload QR' : 'Connect / QR'}
                       </button>
                     ) : (
                       <button
@@ -643,7 +643,7 @@ export function DevicesPanel({
                         disabled={isBusy}
                         onClick={() => void handleDisconnect(d.id)}
                       >
-                        Putus Sementara
+                        Disconnect
                       </button>
                     )}
 
@@ -674,11 +674,11 @@ export function DevicesPanel({
                         void patchDevice(
                           d.id,
                           { enabled: !d.enabled },
-                          d.enabled ? 'Perangkat dinonaktifkan' : 'Perangkat diaktifkan',
+                          d.enabled ? 'Device disabled' : 'Device enabled',
                         )
                       }
                     >
-                      {d.enabled ? 'Nonaktifkan' : 'Aktifkan'}
+                      {d.enabled ? 'Disable' : 'Enable'}
                     </button>
 
                     {hasCooldown ? (
@@ -690,11 +690,11 @@ export function DevicesPanel({
                           void patchDevice(
                             d.id,
                             { clear_cooldown: true },
-                            'Cooldown direset',
+                            'Cooldown cleared',
                           )
                         }
                       >
-                        Akhiri Cooldown
+                        End Cooldown
                       </button>
                     ) : null}
 
@@ -707,11 +707,11 @@ export function DevicesPanel({
                           void patchDevice(
                             d.id,
                             { clear_timelock: true, reset_errors: true },
-                            'Timelock & counter error direset',
+                            'Timelock & error counter reset',
                           )
                         }
                       >
-                        Reset Timelock/Error
+                        Reset Timelock/Errors
                       </button>
                     ) : null}
 
@@ -721,7 +721,7 @@ export function DevicesPanel({
                       disabled={isBusy}
                       onClick={() => void handleDelete(d)}
                     >
-                      Hapus
+                      Delete
                     </button>
                   </div>
                 </article>
