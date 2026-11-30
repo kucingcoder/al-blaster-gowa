@@ -120,7 +120,7 @@ jobs:
           bash packaging/apt/build-apt-repo.sh --deb-dir dist --out-dir dist/pages/apt
           cp install.sh dist/pages/install.sh
           cp packaging/apt/index.html dist/pages/index.html
-          cp web/public/logo-128.webp web/public/logo-128.png web/public/favicon.ico web/public/favicon-32.png dist/pages/
+          cp web/public/logo-128.webp web/public/logo-128.png web/public/favicon.ico web/public/favicon-32.png web/public/illu-gateway.webp dist/pages/
           touch dist/pages/.nojekyll
 
       - name: Upload GitHub Pages artifact
