@@ -1,26 +1,27 @@
-import { startTransition, useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { api } from '../api';
-import type { DashboardStats, Message } from '../types';
+import { useServerTable } from '../hooks/useServerTable';
+import type { DashboardStats, Device, Message } from '../types';
 import { formatCountdown, formatTimestamp, priorityLabel, statusLabel } from '../utils';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DataTable, type DataTableColumn } from './DataTable';
 import { MessageDetailModal } from './MessageDetailModal';
 
 interface QueuePanelProps {
   stats: DashboardStats | null;
-  messages: Message[];
-  totalMessages: number;
-  statusFilter: string;
+  devices: Device[];
   searchQuery: string;
-  onFilterChange: (status: string) => void;
   onSearchChange: (q: string) => void;
+  refreshTick: number;
   onRefresh: () => void;
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
 const STATUS_TABS = [
-  { key: 'all', label: 'All Queued' },
+  { key: 'all', label: 'All' },
   { key: 'queued', label: 'Waiting' },
   { key: 'processing', label: 'Sending' },
+  { key: 'failed', label: 'Failed' },
 ];
 
 function badgeTone(status: string): string {
@@ -62,30 +63,56 @@ function workerBadgeTone(state: string): string {
 
 export function QueuePanel({
   stats,
-  messages,
-  totalMessages,
-  statusFilter,
+  devices,
   searchQuery,
-  onFilterChange,
   onSearchChange,
+  refreshTick,
   onRefresh,
   notify,
 }: QueuePanelProps) {
   const tableCaptionId = useId();
-  const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [deviceFilter, setDeviceFilter] = useState('all');
+  const [priorityFilter, setPriorityFilter] = useState('all');
+
   const [selectedMsg, setSelectedMsg] = useState<Message | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyId, setBusyId] = useState<number | null>(null);
 
   useEffect(() => {
-    setSearchDraft(searchQuery);
-  }, [searchQuery]);
-
-  useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  const filters = useMemo(
+    () => ({
+      status: statusFilter,
+      device_id: deviceFilter,
+      priority: priorityFilter,
+    }),
+    [statusFilter, deviceFilter, priorityFilter],
+  );
+
+  const table = useServerTable<Message, typeof filters>({
+    initialLimit: 25,
+    initialSortBy: 'id',
+    initialSortDir: 'desc',
+    filters,
+    externalSearch: searchQuery,
+    refreshTick,
+    fetcher: ({ limit, offset, search, sort_by, sort_dir, filters: f }) =>
+      api.listMessages({
+        status: f.status,
+        device_id: f.device_id,
+        priority: f.priority,
+        search,
+        sort_by,
+        sort_dir,
+        limit,
+        offset,
+      }),
+  });
 
   const worker = stats?.worker;
   const countdown = worker?.next_action_at ? formatCountdown(worker.next_action_at, nowMs) : '';
@@ -94,10 +121,10 @@ export function QueuePanel({
     try {
       if (worker?.queue_paused) {
         await api.resumeQueue();
-        notify('success', 'Queue resumed', 'Dispatcher is active again.');
+        notify('success', 'Queue resumed');
       } else {
         await api.pauseQueue();
-        notify('info', 'Queue paused', 'New outbound dispatches are temporarily paused.');
+        notify('info', 'Queue paused');
       }
       onRefresh();
     } catch (err) {
@@ -109,6 +136,7 @@ export function QueuePanel({
     try {
       const res = await api.retryFailed();
       notify('success', 'Retry started', `${res.requeued} failed messages requeued.`);
+      table.refresh();
       onRefresh();
     } catch (err) {
       notify('error', 'Bulk retry failed', err instanceof Error ? err.message : undefined);
@@ -120,6 +148,7 @@ export function QueuePanel({
     try {
       const res = await api.clearFinished();
       notify('info', 'History cleared', `${res.deleted} finished messages removed.`);
+      table.refresh();
       onRefresh();
     } catch (err) {
       notify('error', 'Failed to clear history', err instanceof Error ? err.message : undefined);
@@ -132,6 +161,7 @@ export function QueuePanel({
       if (action === 'retry') await api.retryMessage(id);
       else if (action === 'cancel') await api.cancelMessage(id);
       else await api.deleteMessage(id);
+      table.refresh();
       onRefresh();
     } catch (err) {
       notify('error', 'Message action failed', err instanceof Error ? err.message : undefined);
@@ -139,6 +169,121 @@ export function QueuePanel({
       setBusyId(null);
     }
   };
+
+  const columns: Array<DataTableColumn<Message>> = [
+    {
+      key: 'recipient',
+      label: 'Recipient',
+      width: '170px',
+      sortable: true,
+      isRowHeader: true,
+      cellClassName: 'mono single-line',
+      render: (m) => m.recipient,
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      width: '120px',
+      sortable: true,
+      render: (m) => (
+        <span className={`status-pill ${badgeTone(m.status)}`}>
+          {statusLabel(m.status)}
+        </span>
+      ),
+    },
+    {
+      key: 'notes',
+      label: 'Type & Notes',
+      render: (m) => (
+        <>
+          <div className="single-line mono" style={{ fontSize: '0.82rem' }}>
+            [{m.message_type}] {m.attempts > 0 ? `· attempt ${m.attempts}/${m.max_attempts}` : ''}
+          </div>
+          {m.last_error ? (
+            <div className="single-line" style={{ color: 'var(--danger)', fontSize: '0.78rem' }}>
+              {m.last_error}
+            </div>
+          ) : null}
+        </>
+      ),
+    },
+    {
+      key: 'priority',
+      label: 'Priority',
+      width: '120px',
+      sortable: true,
+      render: (m) => priorityLabel(m.priority),
+    },
+    {
+      key: 'device',
+      label: 'Device',
+      width: '135px',
+      cellClassName: 'mono single-line',
+      render: (m) => (
+        <>
+          {m.device_id_used || m.requested_device_id || 'Default'}
+          {m.auto_failover ? ' ↻' : ''}
+        </>
+      ),
+    },
+    {
+      key: 'scheduled_at',
+      label: 'Scheduled',
+      width: '165px',
+      sortable: true,
+      render: (m) => (
+        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+          {formatTimestamp(m.scheduled_at || m.created_at)}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      width: '160px',
+      render: (m) => (
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setSelectedMsg(m)}
+          >
+            Details
+          </button>
+          {m.status === 'failed' || m.status === 'cancelled' || m.status === 'skipped' ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-warn"
+              disabled={busyId === m.id}
+              onClick={() => handleRowAction(m.id, 'retry')}
+            >
+              Retry
+            </button>
+          ) : null}
+          {m.status === 'queued' ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={busyId === m.id}
+              onClick={() => handleRowAction(m.id, 'cancel')}
+            >
+              Cancel
+            </button>
+          ) : null}
+          {m.status !== 'processing' && m.status !== 'queued' ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyId === m.id}
+              onClick={() => handleRowAction(m.id, 'delete')}
+            >
+              Delete
+            </button>
+          ) : null}
+        </div>
+      ),
+    },
+  ];
 
   return (
     <>
@@ -149,10 +294,10 @@ export function QueuePanel({
             {worker?.state ?? 'loading'}
           </span>
           <div className="worker-banner-text">
-            <strong>{worker?.detail ?? 'Loading worker status...'}</strong>
+            <strong>{worker?.detail ?? 'Loading status...'}</strong>
             <span>
-              {countdown ? `Next action in ${countdown}` : 'Ready to process queue according to anti-ban rules'}
-              {worker && !worker.within_active_hours ? ' · Currently outside active hours' : ''}
+              {countdown ? `Next action in ${countdown}` : 'Queue active'}
+              {worker && !worker.within_active_hours ? ' · Outside active hours' : ''}
             </span>
           </div>
         </div>
@@ -162,7 +307,7 @@ export function QueuePanel({
           </button>
           {(stats?.counts.failed ?? 0) > 0 ? (
             <button type="button" className="btn btn-sm btn-warn" onClick={handleRetryFailed}>
-              Retry All Failed ({stats?.counts.failed})
+              Retry Failed ({stats?.counts.failed})
             </button>
           ) : null}
           <button
@@ -179,12 +324,12 @@ export function QueuePanel({
         <div className="stat-card">
           <p className="stat-label">In Queue</p>
           <p className="stat-value">{(stats?.counts.queued ?? 0) + (stats?.counts.processing ?? 0)}</p>
-          <p className="stat-meta">{stats?.counts.processing ?? 0} currently sending</p>
+          <p className="stat-meta">{stats?.counts.processing ?? 0} sending</p>
         </div>
         <div className="stat-card">
           <p className="stat-label">Sent Today</p>
           <p className="stat-value">{stats?.counts.sent_today ?? 0}</p>
-          <p className="stat-meta">Historical total: {stats?.counts.sent ?? 0}</p>
+          <p className="stat-meta">Total: {stats?.counts.sent ?? 0}</p>
         </div>
         <div className="stat-card">
           <p className="stat-label">Failed / Skipped</p>
@@ -192,7 +337,7 @@ export function QueuePanel({
           <p className="stat-meta">{stats?.counts.cancelled ?? 0} cancelled</p>
         </div>
         <div className="stat-card">
-          <p className="stat-label">Ready WA Devices</p>
+          <p className="stat-label">Ready Devices</p>
           <p className="stat-value">
             {stats?.devices_ready ?? 0} / {stats?.devices_total ?? 0}
           </p>
@@ -204,176 +349,93 @@ export function QueuePanel({
         <div className="card-header">
           <div>
             <h2 id={tableCaptionId} className="card-title">
-              Active Outbound Queue ({totalMessages})
+              Outbound Queue ({table.total})
             </h2>
             <p className="card-subtitle">
-              Anti-Ban Pass-Through Mode: shows only items waiting for delay/schedule. Message content is never stored and is automatically deleted upon completion.
+              Waiting items only. Completed deliveries are cleared automatically.
             </p>
           </div>
-        </div>
-
-        <div className="toolbar">
-          <div className="filter-pills" role="group" aria-label="Filter message status">
-            {STATUS_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                className={`btn btn-sm ${statusFilter === tab.key ? 'btn-primary' : ''}`}
-                aria-pressed={statusFilter === tab.key}
-                onClick={() => {
-                  startTransition(() => onFilterChange(tab.key));
-                }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <search>
-            <form
-              className="search-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                startTransition(() => onSearchChange(searchDraft));
-              }}
-            >
-              <label htmlFor="queue-search" className="visually-hidden">
-                Search recipient number
-              </label>
-              <input
-                id="queue-search"
-                type="search"
-                placeholder="Search recipient number..."
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                value={searchDraft}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSearchDraft(val);
-                  if (val === '') {
-                    startTransition(() => onSearchChange(''));
-                  }
-                }}
-              />
-              <button type="submit" className="btn btn-sm">
-                Search
-              </button>
-            </form>
-          </search>
-        </div>
-
-        {messages.length === 0 ? (
-          <p style={{ color: 'var(--text-muted)', margin: '1rem 0' }}>
-            No items currently in queue.
-          </p>
-        ) : (
-          <div
-            tabIndex={0}
-            role="region"
-            aria-labelledby={tableCaptionId}
-            className="table-wrapper"
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => table.refresh()}
           >
-            <table
-              className="data-table queue-table"
-              style={
-                {
-                  '--col-2': '"Status"',
-                  '--col-3': '"Type & Info"',
-                  '--col-4': '"Priority"',
-                  '--col-5': '"Device"',
-                  '--col-6': '"Scheduled"',
-                  '--col-7': '"Actions"',
-                } as React.CSSProperties
-              }
-            >
-              <thead>
-                <tr>
-                  <th style={{ inlineSize: '165px' }}>Recipient</th>
-                  <th style={{ inlineSize: '115px' }}>Status</th>
-                  <th>Type &amp; Notes</th>
-                  <th style={{ inlineSize: '115px' }}>Priority</th>
-                  <th style={{ inlineSize: '130px' }}>Device</th>
-                  <th style={{ inlineSize: '165px' }}>Scheduled</th>
-                  <th style={{ inlineSize: '150px' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {messages.map((m) => (
-                  <tr key={m.id}>
-                    <th scope="row" className="mono single-line">
-                      {m.recipient}
-                    </th>
-                    <td>
-                      <span className={`status-pill ${badgeTone(m.status)}`}>
-                        {statusLabel(m.status)}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="single-line mono" style={{ fontSize: '0.82rem' }}>
-                        [{m.message_type}] {m.attempts > 0 ? `· attempt ${m.attempts}/${m.max_attempts}` : '· body not stored'}
-                      </div>
-                      {m.last_error ? (
-                        <div className="single-line" style={{ color: 'var(--danger)', fontSize: '0.78rem' }}>
-                          {m.last_error}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td>{priorityLabel(m.priority)}</td>
-                    <td className="mono single-line">
-                      {m.device_id_used || m.requested_device_id || 'Default'}
-                      {m.auto_failover ? ' ↻' : ''}
-                    </td>
-                    <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      {formatTimestamp(m.scheduled_at || m.created_at)}
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setSelectedMsg(m)}
-                        >
-                          Details
-                        </button>
-                        {m.status === 'failed' || m.status === 'cancelled' || m.status === 'skipped' ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-warn"
-                            disabled={busyId === m.id}
-                            onClick={() => handleRowAction(m.id, 'retry')}
-                          >
-                            Retry
-                          </button>
-                        ) : null}
-                        {m.status === 'queued' ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            disabled={busyId === m.id}
-                            onClick={() => handleRowAction(m.id, 'cancel')}
-                          >
-                            Cancel
-                          </button>
-                        ) : null}
-                        {m.status !== 'processing' && m.status !== 'queued' ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={busyId === m.id}
-                            onClick={() => handleRowAction(m.id, 'delete')}
-                          >
-                            Delete
-                          </button>
-                        ) : null}
-                      </div>
-                    </td>
-                  </tr>
+            Refresh
+          </button>
+        </div>
+
+        <DataTable
+          ariaLabel="Outbound queue"
+          labelledBy={tableCaptionId}
+          columns={columns}
+          rows={table.items}
+          getRowKey={(m) => m.id}
+          total={table.total}
+          limit={table.limit}
+          offset={table.offset}
+          loading={table.loading}
+          sortBy={table.sortBy}
+          sortDir={table.sortDir}
+          onSortChange={table.handleSortChange}
+          onPageChange={table.setOffset}
+          onLimitChange={table.handleLimitChange}
+          searchValue={table.search}
+          searchPlaceholder="Search recipient, device, or error..."
+          onSearchChange={(val) => {
+            table.setSearch(val);
+            onSearchChange(val);
+          }}
+          emptyText="No items match the current filter."
+          filters={
+            <>
+              <div className="filter-pills" role="group" aria-label="Filter status">
+                {STATUS_TABS.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    className={`btn btn-sm ${statusFilter === t.key ? 'btn-primary' : ''}`}
+                    aria-pressed={statusFilter === t.key}
+                    onClick={() => setStatusFilter(t.key)}
+                  >
+                    {t.label}
+                  </button>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+              </div>
+
+              <label htmlFor="q-dev-filter" className="visually-hidden">
+                Filter by device
+              </label>
+              <select
+                id="q-dev-filter"
+                className="datatable-select"
+                value={deviceFilter}
+                onChange={(e) => setDeviceFilter(e.target.value)}
+              >
+                <option value="all">All Devices</option>
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label || d.id}
+                  </option>
+                ))}
+              </select>
+
+              <label htmlFor="q-prio-filter" className="visually-hidden">
+                Filter by priority
+              </label>
+              <select
+                id="q-prio-filter"
+                className="datatable-select"
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value)}
+              >
+                <option value="all">All Priorities</option>
+                <option value="0">Normal (0)</option>
+                <option value="5">High (5)</option>
+                <option value="10">Urgent / OTP (10)</option>
+              </select>
+            </>
+          }
+        />
       </section>
 
       <MessageDetailModal message={selectedMsg} onClose={() => setSelectedMsg(null)} />

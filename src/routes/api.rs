@@ -3,12 +3,13 @@ use crate::auth;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    ActivityLog, ApiKeyPublic, ApiKeyRecord, BulkEnqueueRequest, Campaign, ChangePasswordRequest,
-    CompleteSetupRequest, CreateApiKeyRequest, CreateCampaignRequest, CreateDeviceRequest,
-    DailyStatAggregate, DailyStatPoint, DashboardStats, Device, DevicePublic,
-    EnqueueMessageRequest, LiveEvent, LoginRequest, Message, MessageFilterQuery, PairCodeRequest,
-    PairingSnapshot, QueueCounts, Settings, SettingsPublic, UpdateApiKeyRequest,
-    UpdateDeviceRequest, UpdateSettingsRequest,
+    ActivityLog, ApiKeyFilterQuery, ApiKeyPublic, ApiKeyRecord, BulkEnqueueRequest, Campaign,
+    CampaignFilterQuery, ChangePasswordRequest, CompleteSetupRequest, CreateApiKeyRequest,
+    CreateCampaignRequest, CreateDeviceRequest, DailyStatAggregate, DailyStatPoint,
+    DashboardStats, Device, DevicePublic, EnqueueMessageRequest, LiveEvent, LogFilterQuery,
+    LoginRequest, Message, MessageFilterQuery, PaginatedList, PairCodeRequest, PairingSnapshot,
+    QueueCounts, Settings, SettingsPublic, UpdateApiKeyRequest, UpdateDeviceRequest,
+    UpdateSettingsRequest,
 };
 use crate::routes::{
     AuthContext, AuthRole, has_valid_web_session, require_full_access, require_web_admin,
@@ -368,17 +369,113 @@ pub async fn complete_setup(
     ))
 }
 
+fn to_json_val<T: Serialize>(value: T) -> AppResult<Json<Value>> {
+    serde_json::to_value(value)
+        .map(Json)
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+fn clean_filter_opt(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "all")
+}
+
+fn like_pattern(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"))
+}
+
+fn sort_dir_sql(raw: Option<&str>) -> &'static str {
+    if raw
+        .map(|s| s.trim().eq_ignore_ascii_case("asc"))
+        .unwrap_or(false)
+    {
+        "ASC"
+    } else {
+        "DESC"
+    }
+}
+
 pub async fn list_api_keys(
     State(state): State<AppState>,
     Extension(auth_ctx): Extension<AuthContext>,
-) -> AppResult<Json<Vec<ApiKeyPublic>>> {
+    Query(q): Query<ApiKeyFilterQuery>,
+) -> AppResult<Json<Value>> {
     require_web_admin(&auth_ctx)?;
-    let rows = sqlx::query_as::<_, ApiKeyRecord>(
-        "SELECT * FROM api_keys ORDER BY created_at DESC",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(rows.iter().map(ApiKeyPublic::from).collect()))
+    let use_paginated = q.paginated.unwrap_or(false)
+        || q.limit.is_some()
+        || q.offset.is_some()
+        || q.role.is_some()
+        || q.enabled.is_some()
+        || q.search.is_some()
+        || q.sort_by.is_some();
+
+    if !use_paginated {
+        let rows = sqlx::query_as::<_, ApiKeyRecord>(
+            "SELECT * FROM api_keys ORDER BY created_at DESC",
+        )
+        .fetch_all(&state.pool)
+        .await?;
+        let items: Vec<ApiKeyPublic> = rows.iter().map(ApiKeyPublic::from).collect();
+        return to_json_val(items);
+    }
+
+    let limit = q.limit.unwrap_or(25).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let role = clean_filter_opt(q.role);
+    let enabled = q.enabled;
+    let search = like_pattern(q.search);
+    let sort_col = match q.sort_by.as_deref() {
+        Some("name") => "name",
+        Some("role") => "role",
+        Some("enabled") => "enabled",
+        Some("last_used_at") => "COALESCE(last_used_at, '')",
+        _ => "created_at",
+    };
+    let sort_dir = sort_dir_sql(q.sort_dir.as_deref());
+
+    let build_where = |qb: &mut QueryBuilder<'_, sqlx::Sqlite>| {
+        qb.push(" WHERE 1 = 1 ");
+        if let Some(ref r) = role {
+            qb.push(" AND role = ").push_bind(r.clone());
+        }
+        if let Some(en) = enabled {
+            qb.push(" AND enabled = ").push_bind(en);
+        }
+        if let Some(ref s) = search {
+            qb.push(" AND (name LIKE ")
+                .push_bind(s.clone())
+                .push(" OR key_prefix LIKE ")
+                .push_bind(s.clone())
+                .push(")");
+        }
+    };
+
+    let mut total_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM api_keys");
+    build_where(&mut total_qb);
+    let total: i64 = total_qb.build_query_scalar().fetch_one(&state.pool).await?;
+
+    let mut list_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM api_keys");
+    build_where(&mut list_qb);
+    list_qb
+        .push(" ORDER BY ")
+        .push(sort_col)
+        .push(" ")
+        .push(sort_dir)
+        .push(", id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let rows: Vec<ApiKeyRecord> = list_qb.build_query_as().fetch_all(&state.pool).await?;
+    let items: Vec<ApiKeyPublic> = rows.iter().map(ApiKeyPublic::from).collect();
+
+    to_json_val(PaginatedList {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 pub async fn create_api_key(
@@ -1942,12 +2039,20 @@ pub async fn list_messages(
     let scoped_devs = scoped_device_ids(&auth);
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0).max(0);
-    let status = q.status.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "all");
-    let campaign_id = q.campaign_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let search = q
-        .search
-        .map(|s| format!("%{}%", s.trim()))
-        .filter(|s| s != "%%");
+    let status = clean_filter_opt(q.status);
+    let campaign_id = clean_filter_opt(q.campaign_id);
+    let device_id = clean_filter_opt(q.device_id);
+    let priority = q.priority;
+    let search = like_pattern(q.search);
+    let sort_col = match q.sort_by.as_deref() {
+        Some("recipient") => "recipient",
+        Some("status") => "status",
+        Some("priority") => "priority",
+        Some("scheduled_at") => "COALESCE(scheduled_at, created_at)",
+        Some("created_at") => "created_at",
+        _ => "id",
+    };
+    let sort_dir = sort_dir_sql(q.sort_dir.as_deref());
 
     let build_where = |qb: &mut QueryBuilder<'_, sqlx::Sqlite>| {
         qb.push(" WHERE 1 = 1 ");
@@ -1961,10 +2066,22 @@ pub async fn list_messages(
         if let Some(ref cid) = campaign_id {
             qb.push(" AND campaign_id = ").push_bind(cid.clone());
         }
+        if let Some(ref did) = device_id {
+            qb.push(" AND (requested_device_id = ")
+                .push_bind(did.clone())
+                .push(" OR device_id_used = ")
+                .push_bind(did.clone())
+                .push(")");
+        }
+        if let Some(prio) = priority {
+            qb.push(" AND priority = ").push_bind(prio);
+        }
         if let Some(ref s) = search {
             qb.push(" AND (recipient LIKE ")
                 .push_bind(s.clone())
                 .push(" OR COALESCE(last_error, '') LIKE ")
+                .push_bind(s.clone())
+                .push(" OR COALESCE(device_id_used, requested_device_id, '') LIKE ")
                 .push_bind(s.clone())
                 .push(")");
         }
@@ -1977,7 +2094,11 @@ pub async fn list_messages(
     let mut list_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM messages");
     build_where(&mut list_qb);
     list_qb
-        .push(" ORDER BY id DESC LIMIT ")
+        .push(" ORDER BY ")
+        .push(sort_col)
+        .push(" ")
+        .push(sort_dir)
+        .push(", id DESC LIMIT ")
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
@@ -2193,15 +2314,76 @@ pub async fn clear_finished_messages(
 pub async fn list_campaigns(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-) -> AppResult<Json<Vec<Campaign>>> {
-    let mut qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM campaigns");
-    if let Some(ids) = scoped_device_ids(&auth) {
-        qb.push(" WHERE ");
-        push_in_list(&mut qb, "requested_device_id", ids);
+    Query(q): Query<CampaignFilterQuery>,
+) -> AppResult<Json<Value>> {
+    let scoped = scoped_device_ids(&auth);
+    let use_paginated = q.paginated.unwrap_or(false)
+        || q.limit.is_some()
+        || q.offset.is_some()
+        || q.status.is_some()
+        || q.search.is_some()
+        || q.sort_by.is_some();
+
+    if !use_paginated {
+        let mut qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM campaigns");
+        if let Some(ids) = scoped {
+            qb.push(" WHERE ");
+            push_in_list(&mut qb, "requested_device_id", ids);
+        }
+        qb.push(" ORDER BY created_at DESC LIMIT 100");
+        let rows: Vec<Campaign> = qb.build_query_as().fetch_all(&state.pool).await?;
+        return to_json_val(rows);
     }
-    qb.push(" ORDER BY created_at DESC LIMIT 100");
-    let rows: Vec<Campaign> = qb.build_query_as().fetch_all(&state.pool).await?;
-    Ok(Json(rows))
+
+    let limit = q.limit.unwrap_or(25).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let status = clean_filter_opt(q.status);
+    let search = like_pattern(q.search);
+    let sort_col = match q.sort_by.as_deref() {
+        Some("name") => "name",
+        Some("status") => "status",
+        Some("total_count") => "total_count",
+        _ => "created_at",
+    };
+    let sort_dir = sort_dir_sql(q.sort_dir.as_deref());
+
+    let build_where = |qb: &mut QueryBuilder<'_, sqlx::Sqlite>| {
+        qb.push(" WHERE 1 = 1 ");
+        if let Some(ids) = scoped {
+            qb.push(" AND ");
+            push_in_list(qb, "requested_device_id", ids);
+        }
+        if let Some(ref st) = status {
+            qb.push(" AND status = ").push_bind(st.clone());
+        }
+        if let Some(ref s) = search {
+            qb.push(" AND name LIKE ").push_bind(s.clone());
+        }
+    };
+
+    let mut total_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM campaigns");
+    build_where(&mut total_qb);
+    let total: i64 = total_qb.build_query_scalar().fetch_one(&state.pool).await?;
+
+    let mut list_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM campaigns");
+    build_where(&mut list_qb);
+    list_qb
+        .push(" ORDER BY ")
+        .push(sort_col)
+        .push(" ")
+        .push(sort_dir)
+        .push(" LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let items: Vec<Campaign> = list_qb.build_query_as().fetch_all(&state.pool).await?;
+
+    to_json_val(PaginatedList {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 pub async fn pause_campaign(
@@ -2321,14 +2503,86 @@ async fn update_campaign_status(
 pub async fn list_logs(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-) -> AppResult<Json<Vec<ActivityLog>>> {
+    Query(q): Query<LogFilterQuery>,
+) -> AppResult<Json<Value>> {
     require_full_access(&auth)?;
-    let rows = sqlx::query_as::<_, ActivityLog>(
-        "SELECT * FROM activity_logs ORDER BY id DESC LIMIT 100",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(rows))
+    let use_paginated = q.paginated.unwrap_or(false)
+        || q.limit.is_some()
+        || q.offset.is_some()
+        || q.level.is_some()
+        || q.category.is_some()
+        || q.device_id.is_some()
+        || q.search.is_some()
+        || q.sort_by.is_some();
+
+    if !use_paginated {
+        let rows = sqlx::query_as::<_, ActivityLog>(
+            "SELECT * FROM activity_logs ORDER BY id DESC LIMIT 100",
+        )
+        .fetch_all(&state.pool)
+        .await?;
+        return to_json_val(rows);
+    }
+
+    let limit = q.limit.unwrap_or(25).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let level = clean_filter_opt(q.level);
+    let category = clean_filter_opt(q.category);
+    let device_id = clean_filter_opt(q.device_id);
+    let search = like_pattern(q.search);
+    let sort_col = match q.sort_by.as_deref() {
+        Some("level") => "level",
+        Some("category") => "category",
+        Some("device_id") => "COALESCE(device_id, '')",
+        _ => "id",
+    };
+    let sort_dir = sort_dir_sql(q.sort_dir.as_deref());
+
+    let build_where = |qb: &mut QueryBuilder<'_, sqlx::Sqlite>| {
+        qb.push(" WHERE 1 = 1 ");
+        if let Some(ref lv) = level {
+            qb.push(" AND level = ").push_bind(lv.clone());
+        }
+        if let Some(ref cat) = category {
+            qb.push(" AND category = ").push_bind(cat.clone());
+        }
+        if let Some(ref did) = device_id {
+            qb.push(" AND device_id = ").push_bind(did.clone());
+        }
+        if let Some(ref s) = search {
+            qb.push(" AND (message LIKE ")
+                .push_bind(s.clone())
+                .push(" OR category LIKE ")
+                .push_bind(s.clone())
+                .push(" OR COALESCE(device_id, '') LIKE ")
+                .push_bind(s.clone())
+                .push(")");
+        }
+    };
+
+    let mut total_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM activity_logs");
+    build_where(&mut total_qb);
+    let total: i64 = total_qb.build_query_scalar().fetch_one(&state.pool).await?;
+
+    let mut list_qb = QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM activity_logs");
+    build_where(&mut list_qb);
+    list_qb
+        .push(" ORDER BY ")
+        .push(sort_col)
+        .push(" ")
+        .push(sort_dir)
+        .push(", id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let items: Vec<ActivityLog> = list_qb.build_query_as().fetch_all(&state.pool).await?;
+
+    to_json_val(PaginatedList {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 async fn enforce_scoped_sender(

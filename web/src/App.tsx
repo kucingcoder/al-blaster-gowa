@@ -7,16 +7,14 @@ import { CampaignsPanel } from './components/CampaignsPanel';
 import { DevicesPanel } from './components/DevicesPanel';
 import { LogsPanel } from './components/LogsPanel';
 import { OverviewPanel } from './components/OverviewPanel';
+import { PasswordToggleButton } from './components/PasswordToggleButton';
 import { QueuePanel } from './components/QueuePanel';
 import { QuickSendModal } from './components/QuickSendModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { ToastRegion } from './components/ToastRegion';
 import type {
-  ActivityLog,
   ApiKeyItem,
-  Campaign,
-  CreatedApiKeyResponse,
   DashboardStats,
   Device,
   Message,
@@ -55,6 +53,7 @@ export function App() {
 
   const [authNeeded, setAuthNeeded] = useState(false);
   const [passwordRequired, setPasswordRequired] = useState(true);
+  const [gatewayName, setGatewayName] = useState('al-blaster');
   const [authError, setAuthError] = useState('');
   const [passwordDraft, setPasswordDraft] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
@@ -65,13 +64,13 @@ export function App() {
   const [settings, setSettings] = useState<SettingsPublic | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
-  const [initialRevealedKey, setInitialRevealedKey] = useState<CreatedApiKeyResponse | null>(null);
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [totalMessages, setTotalMessages] = useState(0);
-  const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [recentMessages, setRecentMessages] = useState<Message[]>([]);
 
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [queueTick, setQueueTick] = useState(0);
+  const [campaignsTick, setCampaignsTick] = useState(0);
+  const [logsTick, setLogsTick] = useState(0);
+  const [keysTick, setKeysTick] = useState(0);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [topSearchDraft, setTopSearchDraft] = useState('');
 
@@ -116,26 +115,26 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const refreshQueue = useCallback(async () => {
+  const refreshOverviewQueue = useCallback(async () => {
     const [st, msgRes] = await Promise.all([
       api.getStats(),
       api.listMessages({
-        status: statusFilter,
-        search: searchQuery,
-        limit: 80,
+        limit: 8,
         offset: 0,
       }),
     ]);
     setStats(st);
-    setMessages(msgRes.items);
-    setTotalMessages(msgRes.total);
-  }, [statusFilter, searchQuery]);
+    setRecentMessages(msgRes.items);
+    setQueueTick((t) => t + 1);
+    setCampaignsTick((t) => t + 1);
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
       const auth = await api.authStatus();
       setSetupCompleted(auth.setup_completed);
       setPasswordRequired(auth.password_required);
+      if (auth.wa_device_name) setGatewayName(auth.wa_device_name);
 
       if (!auth.setup_completed) {
         const setupInfo = await api.getSetup().catch(() => null);
@@ -150,29 +149,26 @@ export function App() {
       }
       setAuthNeeded(false);
 
-      const [st, s, devs, camps, msgRes, logRows, keyRows] = await Promise.all([
+      const [st, s, devs, msgRes, keyRows] = await Promise.all([
         api.getStats(),
         api.getSettings(),
         api.listDevices(),
-        api.listCampaigns(),
         api.listMessages({
-          status: statusFilter,
-          search: searchQuery,
-          limit: 80,
+          limit: 8,
           offset: 0,
         }),
-        api.listLogs(),
         api.listApiKeys(),
       ]);
 
       setStats(st);
       setSettings(s);
       setDevices(devs);
-      setCampaigns(camps);
-      setMessages(msgRes.items);
-      setTotalMessages(msgRes.total);
-      setLogs(logRows);
+      setRecentMessages(msgRes.items);
       setApiKeys(keyRows);
+      setQueueTick((t) => t + 1);
+      setCampaignsTick((t) => t + 1);
+      setLogsTick((t) => t + 1);
+      setKeysTick((t) => t + 1);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthNeeded(true);
@@ -180,7 +176,7 @@ export function App() {
     } finally {
       setBootLoading(false);
     }
-  }, [statusFilter, searchQuery]);
+  }, []);
 
   useEffect(() => {
     void refreshAll();
@@ -188,13 +184,23 @@ export function App() {
 
   useEffect(() => {
     if (bootLoading || !setupCompleted || authNeeded) return;
-    let timer: number | null = null;
+    let queueTimer: number | null = null;
+    let logTimer: number | null = null;
+
     const scheduleQueueRefresh = () => {
-      if (timer !== null) return;
-      timer = window.setTimeout(() => {
-        timer = null;
-        void refreshQueue();
+      if (queueTimer !== null) return;
+      queueTimer = window.setTimeout(() => {
+        queueTimer = null;
+        void refreshOverviewQueue();
       }, 250);
+    };
+
+    const scheduleLogRefresh = () => {
+      if (logTimer !== null) return;
+      logTimer = window.setTimeout(() => {
+        logTimer = null;
+        setLogsTick((t) => t + 1);
+      }, 300);
     };
 
     const unsub = subscribeEvents(
@@ -203,7 +209,6 @@ export function App() {
           setStats((prev) => (prev ? { ...prev, worker: ev.worker } : prev));
         } else if (ev.type === 'queue_changed' || ev.type === 'message_updated') {
           scheduleQueueRefresh();
-          void api.listCampaigns().then(setCampaigns).catch(() => {});
         } else if (ev.type === 'devices_changed') {
           void api.listDevices().then(setDevices).catch(() => {});
           scheduleQueueRefresh();
@@ -214,17 +219,18 @@ export function App() {
             scheduleQueueRefresh();
           }
         } else if (ev.type === 'activity_logged') {
-          setLogs((prev) => [ev.log, ...prev.slice(0, 99)]);
+          scheduleLogRefresh();
         }
       },
       (connected) => setSseConnected(connected),
     );
 
     return () => {
-      if (timer !== null) window.clearTimeout(timer);
+      if (queueTimer !== null) window.clearTimeout(queueTimer);
+      if (logTimer !== null) window.clearTimeout(logTimer);
       unsub();
     };
-  }, [bootLoading, setupCompleted, authNeeded, refreshQueue]);
+  }, [bootLoading, setupCompleted, authNeeded, refreshOverviewQueue]);
 
   const handleAuthSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -257,6 +263,12 @@ export function App() {
     }
   };
 
+  const appName = settings?.wa_device_name || gatewayName || 'al-blaster';
+
+  useEffect(() => {
+    document.title = `${appName} — WhatsApp Gateway`;
+  }, [appName]);
+
   if (bootLoading) {
     return (
       <div className="setup-shell">
@@ -272,14 +284,9 @@ export function App() {
       <>
         <SetupWizard
           defaults={setupDefaults}
-          onCompleted={({ firstDeviceCreated, initialApiKey }) => {
+          onCompleted={() => {
             setSetupCompleted(true);
-            if (initialApiKey) {
-              setInitialRevealedKey(initialApiKey);
-              setTab('api_keys');
-            } else if (firstDeviceCreated) {
-              setTab('devices');
-            }
+            setTab('overview');
             void refreshAll();
           }}
           notify={notify}
@@ -294,15 +301,23 @@ export function App() {
       <div className="setup-shell">
         <main className="setup-card auth-gate">
           <div className="brand" style={{ marginBottom: '1rem' }}>
-            <BrandLogo size={44} />
+            <BrandLogo size={42} />
             <div>
-              <h1 className="brand-title">Sign in to al-blaster</h1>
-              <p className="brand-sub">Pure-Rust WhatsApp Gateway &amp; Anti-Ban</p>
+              <h1 className="brand-title">Sign in</h1>
+              <p className="brand-sub">{appName}</p>
             </div>
           </div>
-          <p className="card-subtitle" style={{ marginBottom: '1rem' }}>
-            Enter your Web Dashboard admin password to manage the gateway (API Keys are for external REST API access only).
-          </p>
+          <div className="illu-frame" style={{ marginBottom: '1rem' }}>
+            <img
+              src="/illu-gateway.webp"
+              alt=""
+              width={720}
+              height={402}
+              decoding="async"
+              className="illu-banner"
+              style={{ maxBlockSize: '130px' }}
+            />
+          </div>
           <form className="form-stack" onSubmit={handleAuthSubmit}>
             {authError ? (
               <div className="status-pill danger" role="alert">
@@ -310,7 +325,7 @@ export function App() {
               </div>
             ) : null}
             <div className="field">
-              <label htmlFor="auth-pwd">Dashboard Password</label>
+              <label htmlFor="auth-pwd">Password</label>
               <div className="password-row">
                 <input
                   id="auth-pwd"
@@ -325,18 +340,14 @@ export function App() {
                     if (authError) setAuthError('');
                   }}
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-pressed={showLoginPassword}
-                  onClick={() => setShowLoginPassword((v) => !v)}
-                >
-                  {showLoginPassword ? 'Hide' : 'Show'}
-                </button>
+                <PasswordToggleButton
+                  visible={showLoginPassword}
+                  onToggle={() => setShowLoginPassword((v) => !v)}
+                />
               </div>
             </div>
             <button type="submit" className="btn btn-primary" disabled={loggingIn}>
-              {loggingIn ? 'Verifying...' : 'Sign In'}
+              {loggingIn ? 'Signing in...' : 'Sign In'}
             </button>
           </form>
         </main>
@@ -364,9 +375,9 @@ export function App() {
             <BrandLogo size={38} />
             <div style={{ minInlineSize: 0 }}>
               <strong className="brand-title" style={{ display: 'block' }}>
-                al-blaster
+                {appName}
               </strong>
-              <span className="brand-sub">Pure Rust WA Gateway</span>
+              <span className="brand-sub">WhatsApp Gateway</span>
             </div>
           </div>
           <button
@@ -410,7 +421,7 @@ export function App() {
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                   </svg>
-                  Message Queue
+                  Queue
                 </span>
                 {pendingQueueCount > 0 ? (
                   <span className="nav-badge">{pendingQueueCount}</span>
@@ -427,7 +438,7 @@ export function App() {
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
                   </svg>
-                  Campaign Blast
+                  Campaigns
                 </span>
               </button>
             </div>
@@ -447,7 +458,7 @@ export function App() {
                     <rect x="6" y="2" width="12" height="20" rx="2.5" />
                     <path d="M12 18h.01" />
                   </svg>
-                  WA Devices
+                  Devices
                 </span>
                 <span className="nav-badge">
                   {stats?.devices_ready ?? 0}/{devices.length}
@@ -465,7 +476,7 @@ export function App() {
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                     <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" />
                   </svg>
-                  Anti-Ban Logs
+                  Activity Logs
                 </span>
               </button>
             </div>
@@ -594,14 +605,6 @@ export function App() {
               {sseConnected ? 'Live' : 'Connecting...'}
             </span>
 
-            <div className="gateway-chip">
-              <BrandLogo size={28} />
-              <div className="gateway-chip-text">
-                <strong>{settings?.wa_device_name || 'al-blaster'}</strong>
-                <span>{passwordRequired ? 'Password Protected' : 'No Password Set'}</span>
-              </div>
-            </div>
-
             <button
               type="button"
               className="btn btn-primary"
@@ -617,17 +620,15 @@ export function App() {
             <div className="secret-reveal-banner" role="alert" style={{ marginBottom: '1rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <div>
-                  <strong>Dashboard Password Not Set</strong>
-                  <div className="hint">
-                    To protect the Web Dashboard, create an Admin Password in Settings right away.
-                  </div>
+                  <strong>Dashboard password not set</strong>
+                  <div className="hint">Create an admin password in Settings to secure access.</div>
                 </div>
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() => navigateTo('settings')}
                 >
-                  Set Password Now
+                  Set Password
                 </button>
               </div>
             </div>
@@ -638,7 +639,7 @@ export function App() {
               stats={stats}
               devices={devices}
               settings={settings}
-              messages={messages}
+              messages={recentMessages}
               onNavigate={(next) => navigateTo(next)}
               onRefresh={() => void refreshAll()}
               notify={notify}
@@ -648,22 +649,20 @@ export function App() {
           {tab === 'queue' ? (
             <QueuePanel
               stats={stats}
-              messages={messages}
-              totalMessages={totalMessages}
-              statusFilter={statusFilter}
+              devices={devices}
               searchQuery={searchQuery}
-              onFilterChange={setStatusFilter}
               onSearchChange={setSearchQuery}
-              onRefresh={() => void refreshAll()}
+              refreshTick={queueTick}
+              onRefresh={() => void refreshOverviewQueue()}
               notify={notify}
             />
           ) : null}
 
           {tab === 'campaigns' ? (
             <CampaignsPanel
-              campaigns={campaigns}
               devices={devices}
-              onRefresh={() => void refreshAll()}
+              refreshTick={campaignsTick}
+              onRefresh={() => void refreshOverviewQueue()}
               notify={notify}
             />
           ) : null}
@@ -683,19 +682,14 @@ export function App() {
           ) : null}
 
           {tab === 'logs' ? (
-            <LogsPanel
-              logs={logs}
-              onRefresh={() => void api.listLogs().then(setLogs)}
-            />
+            <LogsPanel devices={devices} refreshTick={logsTick} />
           ) : null}
 
           {tab === 'api_keys' ? (
             <ApiKeysPanel
-              apiKeys={apiKeys}
               devices={devices}
-              initialRevealedKey={initialRevealedKey}
-              onDismissInitialRevealed={() => setInitialRevealedKey(null)}
-              onRefresh={() => void refreshAll()}
+              refreshTick={keysTick}
+              onRefresh={() => void api.listApiKeys().then(setApiKeys).catch(() => {})}
               notify={notify}
             />
           ) : null}

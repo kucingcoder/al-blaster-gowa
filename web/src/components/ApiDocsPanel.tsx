@@ -228,12 +228,11 @@ echo json_encode(['ok' => true]);`;
     <div className="form-stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">REST API &amp; Webhook Documentation</h1>
+          <h1 className="page-title">API Reference</h1>
           <p className="page-subtitle">
-            Complete guide to integrating external apps with the Pure-Rust WhatsApp Gateway at <span className="mono">{origin}</span>
+            Base URL: <span className="mono">{origin}</span>
           </p>
         </div>
-        <span className="status-pill coral">OpenAPI-Style Reference · v1</span>
       </div>
 
       <section className="card">
@@ -303,24 +302,24 @@ echo json_encode(['ok' => true]);`;
           {section === 'auth' ? (
             <section className="card form-stack">
               <div>
-                <h2 className="card-title">REST API Authentication (Multi-Key &amp; Web Login Separation)</h2>
+                <h2 className="card-title">Authentication</h2>
                 <p className="card-subtitle">
-                  Web Dashboard login uses the <strong>Admin Password</strong> (<code>POST /api/auth/login</code> with session cookie), while all external integrations use <strong>API Keys</strong> (manageable in <strong>API Keys</strong>) via headers:
+                  Pass an API key created in <strong>API Keys</strong> via either header:
                 </p>
               </div>
               <pre className="code-block">{`X-API-Key: ${effectiveKey}\n# or\nAuthorization: Bearer ${effectiveKey}`}</pre>
 
               <div className="two-col-grid">
-                <div style={{ border: '1px solid var(--border)', borderRadius: '12px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
-                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>1. Full API Key (Master)</strong>
+                <div style={{ border: '1px solid var(--border)', borderRadius: '14px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
+                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>Full Access Key</strong>
                   <p className="hint" style={{ margin: 0 }}>
-                    Accesses all WA devices, campaigns, QR pairing, webhook tests, and stats via REST API. Cannot be used to sign into the Web Dashboard or manage other API Keys.
+                    Accesses all devices, campaigns, pairing, and stats.
                   </p>
                 </div>
-                <div style={{ border: '1px solid var(--border)', borderRadius: '12px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
-                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>2. Scoped API Key (1 or More WA Accounts)</strong>
+                <div style={{ border: '1px solid var(--border)', borderRadius: '14px', padding: '0.9rem', background: 'var(--surface-alt)' }}>
+                  <strong style={{ display: 'block', marginBottom: '0.3rem' }}>Scoped Key</strong>
                   <p className="hint" style={{ margin: 0 }}>
-                    Created in <strong>API Keys</strong> (or per-device). Restricts an API Key to 1 or a specific subset of WA numbers without access to other devices or global settings.
+                    Restricted to selected WhatsApp devices only.
                   </p>
                 </div>
               </div>

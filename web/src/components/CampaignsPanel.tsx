@@ -1,18 +1,28 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { api } from '../api';
+import { useServerTable } from '../hooks/useServerTable';
 import type { Campaign, Device } from '../types';
 import { formatTimestamp, parseRecipientsText, previewTemplate, statusLabel } from '../utils';
+import { DataTable, type DataTableColumn } from './DataTable';
 
 interface CampaignsPanelProps {
-  campaigns: Campaign[];
   devices: Device[];
+  refreshTick: number;
   onRefresh: () => void;
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
+const CAMPAIGN_STATUS_TABS = [
+  { key: 'all', label: 'All' },
+  { key: 'running', label: 'Running' },
+  { key: 'paused', label: 'Paused' },
+  { key: 'completed', label: 'Completed' },
+  { key: 'cancelled', label: 'Cancelled' },
+];
+
 export function CampaignsPanel({
-  campaigns,
   devices,
+  refreshTick,
   onRefresh,
   notify,
 }: CampaignsPanelProps) {
@@ -35,6 +45,28 @@ export function CampaignsPanel({
   const [nameInvalid, setNameInvalid] = useState(false);
   const [recInvalid, setRecInvalid] = useState(false);
   const [tplInvalid, setTplInvalid] = useState(false);
+
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const filters = useMemo(() => ({ status: statusFilter }), [statusFilter]);
+
+  const table = useServerTable<Campaign, typeof filters>({
+    initialLimit: 10,
+    initialSortBy: 'created_at',
+    initialSortDir: 'desc',
+    filters,
+    refreshTick,
+    fetcher: ({ limit, offset, search, sort_by, sort_dir, filters: f }) =>
+      api.listCampaignsPage({
+        status: f.status,
+        search,
+        sort_by,
+        sort_dir,
+        limit,
+        offset,
+      }),
+  });
 
   const parsedRecipients = parseRecipientsText(rawRecipients);
   const sampleVars = parsedRecipients[0]?.variables ?? { name: 'Alice' };
@@ -87,6 +119,7 @@ export function CampaignsPanel({
         `${res.enqueued} messages queued${res.rejected.length > 0 ? `, ${res.rejected.length} numbers rejected` : ''}.`,
       );
       setName('');
+      table.refresh();
       onRefresh();
     } catch (err) {
       notify('error', 'Failed to create campaign', err instanceof Error ? err.message : undefined);
@@ -99,91 +132,254 @@ export function CampaignsPanel({
     id: string,
     action: 'pause' | 'resume' | 'cancel' | 'delete',
   ) => {
+    setBusyId(id);
     try {
       if (action === 'pause') await api.pauseCampaign(id);
       else if (action === 'resume') await api.resumeCampaign(id);
       else if (action === 'cancel') await api.cancelCampaign(id);
       else await api.deleteCampaign(id);
+      table.refresh();
       onRefresh();
     } catch (err) {
       notify('error', 'Campaign action failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
     }
   };
 
+  const columns: Array<DataTableColumn<Campaign>> = [
+    {
+      key: 'name',
+      label: 'Campaign',
+      sortable: true,
+      isRowHeader: true,
+      render: (c) => (
+        <>
+          <strong>{c.name}</strong>
+          <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+            {c.media_type} · {c.requested_device_id || 'Default'}
+          </div>
+        </>
+      ),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      width: '125px',
+      sortable: true,
+      render: (c) => (
+        <span
+          className={`status-pill ${
+            c.status === 'completed'
+              ? 'ok'
+              : c.status === 'running'
+                ? 'info'
+                : c.status === 'paused'
+                  ? 'warn'
+                  : 'danger'
+          }`}
+        >
+          {statusLabel(c.status)}
+        </span>
+      ),
+    },
+    {
+      key: 'total_count',
+      label: 'Progress',
+      width: '210px',
+      sortable: true,
+      render: (c) => {
+        const done = c.sent_count + c.failed_count + c.cancelled_count;
+        const pct = c.total_count > 0 ? Math.round((done / c.total_count) * 100) : 0;
+        return (
+          <div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>
+              {c.sent_count}/{c.total_count} sent ({pct}%)
+              {c.failed_count > 0 ? ` · ${c.failed_count} failed` : ''}
+            </div>
+            <div className="progress-track" aria-label={`Progress ${pct}%`}>
+              <div className="progress-fill" style={{ inlineSize: `${pct}%` }} />
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'created_at',
+      label: 'Created',
+      width: '165px',
+      sortable: true,
+      render: (c) => (
+        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+          {formatTimestamp(c.created_at)}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      width: '200px',
+      render: (c) => (
+        <div className="row-actions">
+          {c.status === 'running' ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-warn"
+              disabled={busyId === c.id}
+              onClick={() => handleCampaignAction(c.id, 'pause')}
+            >
+              Pause
+            </button>
+          ) : null}
+          {c.status === 'paused' ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busyId === c.id}
+              onClick={() => handleCampaignAction(c.id, 'resume')}
+            >
+              Resume
+            </button>
+          ) : null}
+          {c.status === 'running' || c.status === 'paused' ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={busyId === c.id}
+              onClick={() => handleCampaignAction(c.id, 'cancel')}
+            >
+              Cancel
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyId === c.id}
+              onClick={() => handleCampaignAction(c.id, 'delete')}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
   return (
-    <div className="two-col-grid">
+    <div className="form-stack">
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Create Smart Blast Campaign</h2>
+            <h2 className="card-title">New Campaign</h2>
             <p className="card-subtitle">
-              Use Spintax {'{A|B}'} &amp; variables {'{{name}}'} so every message is unique and avoids spam patterns.
+              Supports {'{A|B}'} spintax and {'{{name}}'} variables.
             </p>
           </div>
         </div>
 
         <form className="form-stack" onSubmit={handleSubmit} noValidate>
-          <div className="field">
-            <label htmlFor="camp-name">
-              Campaign Name <span aria-hidden="true">*</span>
-            </label>
-            <input
-              id="camp-name"
-              name="campaign_name"
-              type="text"
-              required
-              placeholder="e.g., November End-of-Month Promo"
-              aria-invalid={nameInvalid ? 'true' : 'false'}
-              aria-describedby={nameInvalid ? 'camp-name-err' : undefined}
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (nameInvalid && e.target.value.trim()) setNameInvalid(false);
-              }}
-              onBlur={(e) => setNameInvalid(!e.target.validity.valid)}
-            />
-            <span id="camp-name-err" className="error-msg">
-              <span role="img" aria-label="Error">!</span> Campaign name is required.
-            </span>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="camp-name">
+                Campaign Name <span aria-hidden="true">*</span>
+              </label>
+              <input
+                id="camp-name"
+                name="campaign_name"
+                type="text"
+                required
+                placeholder="e.g., November Promo"
+                aria-invalid={nameInvalid ? 'true' : 'false'}
+                aria-describedby={nameInvalid ? 'camp-name-err' : undefined}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (nameInvalid && e.target.value.trim()) setNameInvalid(false);
+                }}
+                onBlur={(e) => setNameInvalid(!e.target.validity.valid)}
+              />
+              <span id="camp-name-err" className="error-msg">
+                <span role="img" aria-label="Error">!</span> Campaign name is required.
+              </span>
+            </div>
+
+            <div className="field">
+              <label htmlFor="camp-csv">Import CSV / TXT File (optional)</label>
+              <span id="camp-csv-hint" className="hint">
+                Header format: <span className="mono">phone,name,code</span>
+              </span>
+              <input
+                id="camp-csv"
+                type="file"
+                accept=".csv,.txt,text/csv,text/plain"
+                aria-describedby="camp-csv-hint"
+                onChange={handleCsvUpload}
+              />
+            </div>
           </div>
 
-          <div className="field">
-            <label htmlFor="camp-csv">Import CSV / TXT File (optional)</label>
-            <span id="camp-csv-hint" className="hint">
-              Example header format: <span className="mono">phone,name,code</span>
-            </span>
-            <input
-              id="camp-csv"
-              type="file"
-              accept=".csv,.txt,text/csv,text/plain"
-              aria-describedby="camp-csv-hint"
-              onChange={handleCsvUpload}
-            />
-          </div>
+          <div className="two-col-grid">
+            <div className="field">
+              <label htmlFor="camp-recipients">
+                Recipients ({parsedRecipients.length}) <span aria-hidden="true">*</span>
+              </label>
+              <span id="camp-rec-hint" className="hint">
+                One per line: phone number or CSV <span className="mono">phone,name,...</span>
+              </span>
+              <textarea
+                id="camp-recipients"
+                required
+                className="mono"
+                aria-invalid={recInvalid ? 'true' : 'false'}
+                aria-describedby={recInvalid ? 'camp-rec-hint camp-rec-err' : 'camp-rec-hint'}
+                value={rawRecipients}
+                onChange={(e) => {
+                  setRawRecipients(e.target.value);
+                  if (recInvalid && e.target.value.trim()) setRecInvalid(false);
+                }}
+                onBlur={(e) => setRecInvalid(!e.target.validity.valid)}
+              />
+              <span id="camp-rec-err" className="error-msg">
+                <span role="img" aria-label="Error">!</span> Enter at least one recipient number.
+              </span>
+            </div>
 
-          <div className="field">
-            <label htmlFor="camp-recipients">
-              Recipients List ({parsedRecipients.length} parsed) <span aria-hidden="true">*</span>
-            </label>
-            <span id="camp-rec-hint" className="hint">
-              One recipient per line: phone number only, or CSV <span className="mono">phone,name,...</span>
-            </span>
-            <textarea
-              id="camp-recipients"
-              required
-              className="mono"
-              aria-invalid={recInvalid ? 'true' : 'false'}
-              aria-describedby={recInvalid ? 'camp-rec-hint camp-rec-err' : 'camp-rec-hint'}
-              value={rawRecipients}
-              onChange={(e) => {
-                setRawRecipients(e.target.value);
-                if (recInvalid && e.target.value.trim()) setRecInvalid(false);
-              }}
-              onBlur={(e) => setRecInvalid(!e.target.validity.valid)}
-            />
-            <span id="camp-rec-err" className="error-msg">
-              <span role="img" aria-label="Error">!</span> Enter at least one recipient number.
-            </span>
+            <div className="form-stack">
+              <div className="field">
+                <label htmlFor="camp-tpl">
+                  Message / Caption Template <span aria-hidden="true">*</span>
+                </label>
+                <textarea
+                  id="camp-tpl"
+                  required={mediaType === 'text'}
+                  aria-invalid={tplInvalid ? 'true' : 'false'}
+                  aria-describedby={tplInvalid ? 'camp-tpl-err' : undefined}
+                  value={templateText}
+                  onChange={(e) => {
+                    setTemplateText(e.target.value);
+                    if (tplInvalid && e.target.value.trim()) setTplInvalid(false);
+                  }}
+                  onBlur={(e) => setTplInvalid(mediaType === 'text' && !e.target.validity.valid)}
+                />
+                <span id="camp-tpl-err" className="error-msg">
+                  <span role="img" aria-label="Error">!</span> Text message template cannot be empty.
+                </span>
+              </div>
+
+              <div className="preview-box">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                  <strong>Preview (Row 1)</strong>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setPreviewSeed((s) => s + 1)}
+                  >
+                    Shuffle
+                  </button>
+                </div>
+                <div>{preview}</div>
+              </div>
+            </div>
           </div>
 
           <div className="form-grid">
@@ -207,9 +403,35 @@ export function CampaignsPanel({
                 value={priority}
                 onChange={(e) => setPriority(Number(e.target.value))}
               >
-                <option value={0}>Normal (0) — Scheduled blast</option>
-                <option value={5}>High (5) — Important announcement</option>
+                <option value={0}>Normal (0)</option>
+                <option value={5}>High (5)</option>
               </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="camp-dev">Sender Device</label>
+              <select
+                id="camp-dev"
+                value={deviceId}
+                onChange={(e) => setDeviceId(e.target.value)}
+              >
+                <option value="">System Default</option>
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="camp-sched">Schedule Start (optional)</label>
+              <input
+                id="camp-sched"
+                type="datetime-local"
+                value={scheduledLocal}
+                onChange={(e) => setScheduledLocal(e.target.value)}
+              />
             </div>
           </div>
 
@@ -231,86 +453,25 @@ export function CampaignsPanel({
             </div>
           ) : null}
 
-          <div className="field">
-            <label htmlFor="camp-tpl">
-              Message / Caption Template <span aria-hidden="true">*</span>
-            </label>
-            <textarea
-              id="camp-tpl"
-              required={mediaType === 'text'}
-              aria-invalid={tplInvalid ? 'true' : 'false'}
-              aria-describedby={tplInvalid ? 'camp-tpl-err' : undefined}
-              value={templateText}
-              onChange={(e) => {
-                setTemplateText(e.target.value);
-                if (tplInvalid && e.target.value.trim()) setTplInvalid(false);
-              }}
-              onBlur={(e) => setTplInvalid(mediaType === 'text' && !e.target.validity.valid)}
-            />
-            <span id="camp-tpl-err" className="error-msg">
-              <span role="img" aria-label="Error">!</span> Text message template cannot be empty.
-            </span>
-          </div>
-
-          <div className="preview-box">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-              <strong>Random Preview (Row 1)</strong>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setPreviewSeed((s) => s + 1)}
-              >
-                Shuffle Preview
-              </button>
-            </div>
-            <div>{preview}</div>
-          </div>
-
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="camp-dev">Sender Device / Number</label>
-              <select
-                id="camp-dev"
-                value={deviceId}
-                onChange={(e) => setDeviceId(e.target.value)}
-              >
-                <option value="">System Default (Default Number/Device)</option>
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="camp-sched">Schedule Start Time (optional)</label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div className="checkbox-row">
               <input
-                id="camp-sched"
-                type="datetime-local"
-                value={scheduledLocal}
-                onChange={(e) => setScheduledLocal(e.target.value)}
+                id="camp-failover"
+                type="checkbox"
+                checked={autoFailover}
+                onChange={(e) => setAutoFailover(e.target.checked)}
               />
+              <label htmlFor="camp-failover">
+                Auto-failover to another healthy device if unavailable
+              </label>
             </div>
-          </div>
 
-          <div className="checkbox-row">
-            <input
-              id="camp-failover"
-              type="checkbox"
-              checked={autoFailover}
-              onChange={(e) => setAutoFailover(e.target.checked)}
-            />
-            <label htmlFor="camp-failover">
-              Auto-failover to another device if primary device has issues (disconnected, timelock, errors, or daily quota reached)
-            </label>
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting
+                ? 'Creating...'
+                : `Start Campaign (${parsedRecipients.length} recipients)`}
+            </button>
           </div>
-
-          <button type="submit" className="btn btn-primary" disabled={submitting}>
-            {submitting
-              ? 'Creating Campaign...'
-              : `Launch Blast (${parsedRecipients.length} recipients)`}
-          </button>
         </form>
       </section>
 
@@ -318,97 +479,49 @@ export function CampaignsPanel({
         <div className="card-header">
           <div>
             <h2 id={captionId} className="card-title">
-              Campaigns ({campaigns.length})
+              Campaigns ({table.total})
             </h2>
-            <p className="card-subtitle">
-              Track progress and pause or resume campaigns anytime.
-            </p>
           </div>
+          <button type="button" className="btn btn-sm" onClick={() => table.refresh()}>
+            Refresh
+          </button>
         </div>
 
-        {campaigns.length === 0 ? (
-          <p style={{ color: 'var(--text-muted)' }}>No campaigns created yet.</p>
-        ) : (
-          <div className="form-stack" role="region" aria-labelledby={captionId}>
-            {campaigns.map((c) => {
-              const done = c.sent_count + c.failed_count + c.cancelled_count;
-              const pct = c.total_count > 0 ? Math.round((done / c.total_count) * 100) : 0;
-              return (
-                <article
-                  key={c.id}
-                  style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '0.85rem',
-                  }}
+        <DataTable
+          ariaLabel="Campaigns"
+          labelledBy={captionId}
+          columns={columns}
+          rows={table.items}
+          getRowKey={(c) => c.id}
+          total={table.total}
+          limit={table.limit}
+          offset={table.offset}
+          loading={table.loading}
+          sortBy={table.sortBy}
+          sortDir={table.sortDir}
+          onSortChange={table.handleSortChange}
+          onPageChange={table.setOffset}
+          onLimitChange={table.handleLimitChange}
+          searchValue={table.search}
+          searchPlaceholder="Search campaign name..."
+          onSearchChange={table.setSearch}
+          emptyText="No campaigns found."
+          filters={
+            <div className="filter-pills" role="group" aria-label="Filter campaign status">
+              {CAMPAIGN_STATUS_TABS.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  className={`btn btn-sm ${statusFilter === t.key ? 'btn-primary' : ''}`}
+                  aria-pressed={statusFilter === t.key}
+                  onClick={() => setStatusFilter(t.key)}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'center' }}>
-                    <strong>{c.name}</strong>
-                    <span
-                      className={`status-pill ${
-                        c.status === 'completed'
-                          ? 'ok'
-                          : c.status === 'running'
-                            ? 'info'
-                            : c.status === 'paused'
-                              ? 'warn'
-                              : 'danger'
-                      }`}
-                    >
-                      {statusLabel(c.status)}
-                    </span>
-                  </div>
-
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '0.4rem 0' }}>
-                    {c.sent_count} sent · {c.failed_count} failed · {c.total_count} total ({pct}%) · {formatTimestamp(c.created_at)}
-                  </div>
-
-                  <div className="progress-track" aria-label={`Progress ${pct}%`}>
-                    <div className="progress-fill" style={{ inlineSize: `${pct}%` }} />
-                  </div>
-
-                  <div className="row-actions" style={{ marginTop: '0.65rem' }}>
-                    {c.status === 'running' ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-warn"
-                        onClick={() => handleCampaignAction(c.id, 'pause')}
-                      >
-                        Pause
-                      </button>
-                    ) : null}
-                    {c.status === 'paused' ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        onClick={() => handleCampaignAction(c.id, 'resume')}
-                      >
-                        Resume
-                      </button>
-                    ) : null}
-                    {c.status === 'running' || c.status === 'paused' ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        onClick={() => handleCampaignAction(c.id, 'cancel')}
-                      >
-                        Cancel Remaining
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => handleCampaignAction(c.id, 'delete')}
-                      >
-                        Delete Campaign
-                      </button>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          }
+        />
       </section>
     </div>
   );

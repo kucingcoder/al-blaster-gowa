@@ -14,6 +14,7 @@ import type {
   LiveEvent,
   Message,
   PaginatedMessages,
+  PaginatedResponse,
   PairCodePayload,
   PairingSnapshot,
   RecipientInput,
@@ -57,6 +58,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '' || v === 'all') continue;
+    sp.set(k, String(v));
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const api = {
   authStatus: () => request<AuthStatusResponse>('/auth/status'),
 
@@ -84,6 +95,23 @@ export const api = {
     }),
 
   listApiKeys: () => request<ApiKeyItem[]>('/keys'),
+
+  listApiKeysPage: (params: {
+    role?: string;
+    enabled?: 'all' | 'true' | 'false';
+    search?: string;
+    sort_by?: string;
+    sort_dir?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }) =>
+    request<PaginatedResponse<ApiKeyItem>>(
+      `/keys${buildQuery({
+        ...params,
+        enabled: params.enabled && params.enabled !== 'all' ? params.enabled : undefined,
+        paginated: true,
+      })}`,
+    ),
 
   createApiKey: (payload: CreateApiKeyPayload) =>
     request<CreatedApiKeyResponse>('/keys', {
@@ -169,19 +197,14 @@ export const api = {
   listMessages: (params: {
     status?: string;
     campaign_id?: string;
+    device_id?: string;
+    priority?: string | number;
     search?: string;
+    sort_by?: string;
+    sort_dir?: 'asc' | 'desc';
     limit?: number;
     offset?: number;
-  }) => {
-    const sp = new URLSearchParams();
-    if (params.status && params.status !== 'all') sp.set('status', params.status);
-    if (params.campaign_id) sp.set('campaign_id', params.campaign_id);
-    if (params.search) sp.set('search', params.search);
-    if (params.limit != null) sp.set('limit', String(params.limit));
-    if (params.offset != null) sp.set('offset', String(params.offset));
-    const qs = sp.toString();
-    return request<PaginatedMessages>(`/messages${qs ? `?${qs}` : ''}`);
-  },
+  }) => request<PaginatedMessages>(`/messages${buildQuery(params)}`),
 
   enqueueMessage: (payload: {
     phone: string;
@@ -232,6 +255,19 @@ export const api = {
   clearFinished: () => request<{ deleted: number }>('/queue/finished', { method: 'DELETE' }),
 
   listCampaigns: () => request<Campaign[]>('/campaigns'),
+
+  listCampaignsPage: (params: {
+    status?: string;
+    search?: string;
+    sort_by?: string;
+    sort_dir?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }) =>
+    request<PaginatedResponse<Campaign>>(
+      `/campaigns${buildQuery({ ...params, paginated: true })}`,
+    ),
+
   pauseCampaign: (id: string) =>
     request<Campaign>(`/campaigns/${encodeURIComponent(id)}/pause`, { method: 'POST' }),
   resumeCampaign: (id: string) =>
@@ -242,6 +278,20 @@ export const api = {
     request<void>(`/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listLogs: () => request<ActivityLog[]>('/logs'),
+
+  listLogsPage: (params: {
+    level?: string;
+    category?: string;
+    device_id?: string;
+    search?: string;
+    sort_by?: string;
+    sort_dir?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }) =>
+    request<PaginatedResponse<ActivityLog>>(
+      `/logs${buildQuery({ ...params, paginated: true })}`,
+    ),
 };
 
 export function subscribeEvents(

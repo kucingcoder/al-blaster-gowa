@@ -225,9 +225,9 @@ export function DevicesPanel({
     <div className="form-stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">WhatsApp Devices &amp; Webhooks</h1>
+          <h1 className="page-title">Devices</h1>
           <p className="page-subtitle">
-            Manage standalone multi-device WhatsApp accounts, scan QR / Pairing Codes, and configure inbound Webhooks &amp; scoped API Keys per number.
+            Manage WhatsApp accounts, QR pairing, and webhooks.
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -236,7 +236,7 @@ export function DevicesPanel({
             className="btn btn-primary"
             onClick={() => setShowAddForm((v) => !v)}
           >
-            {showAddForm ? 'Close Form' : '+ Add WA Device'}
+            {showAddForm ? 'Close' : '+ Add Device'}
           </button>
           <button
             type="button"
@@ -244,7 +244,7 @@ export function DevicesPanel({
             disabled={syncing}
             onClick={handleSync}
           >
-            {syncing ? 'Refreshing...' : 'Refresh Status'}
+            {syncing ? 'Refreshing...' : 'Refresh'}
           </button>
         </div>
       </div>
@@ -261,37 +261,37 @@ export function DevicesPanel({
             }}
             className="form-stack"
           >
-            <strong style={{ fontSize: '0.95rem' }}>Add New WhatsApp Account Slot</strong>
+            <strong style={{ fontSize: '0.95rem' }}>Add WhatsApp Device</strong>
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="new-dev-label">Device Label / Name</label>
+                <label htmlFor="new-dev-label">Label</label>
                 <input
                   id="new-dev-label"
                   type="text"
-                  placeholder="e.g. Primary WA / Support 1"
+                  placeholder="e.g. Primary WA"
                   value={newLabel}
                   onChange={(e) => setNewLabel(e.target.value)}
                 />
               </div>
               <div className="field">
                 <label htmlFor="new-dev-id">Device ID (optional)</label>
-                <span className="hint">Letters, digits, &lsquo;-&rsquo; or &lsquo;_&rsquo; (blank = auto-generated)</span>
+                <span className="hint">Auto-generated if blank</span>
                 <input
                   id="new-dev-id"
                   type="text"
                   className="mono"
-                  placeholder="e.g. wa-primary"
+                  placeholder="wa-primary"
                   value={newId}
                   onChange={(e) => setNewId(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="new-dev-phone">Phone Number for Pairing Code (optional)</label>
-                <span className="hint">Fill in to immediately request an 8-digit pairing code</span>
+                <label htmlFor="new-dev-phone">Phone for Pairing Code (optional)</label>
+                <span className="hint">Leave blank to scan QR</span>
                 <input
                   id="new-dev-phone"
                   type="text"
-                  placeholder="e.g. 15550101234"
+                  placeholder="15550101234"
                   value={newPairPhone}
                   onChange={(e) => setNewPairPhone(e.target.value)}
                 />
@@ -299,7 +299,7 @@ export function DevicesPanel({
             </div>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button type="submit" className="btn btn-primary" disabled={creating}>
-                {creating ? 'Starting Session...' : 'Create & Start Pairing'}
+                {creating ? 'Starting...' : 'Create & Pair'}
               </button>
               <button
                 type="button"
@@ -313,8 +313,18 @@ export function DevicesPanel({
         ) : null}
 
         {devices.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', paddingBlock: '1rem' }}>
-            No WhatsApp accounts added yet. Click <strong>+ Add WA Device</strong> above, then scan the QR code or enter the 8-digit pairing code in your WhatsApp app.
+          <div className="empty-visual">
+            <img
+              src="/illu-devices.webp"
+              alt=""
+              width={480}
+              height={480}
+              decoding="async"
+              className="illu-empty-img"
+            />
+            <p style={{ margin: 0 }}>
+              No devices added yet. Click <strong>+ Add Device</strong> to link a WhatsApp account.
+            </p>
           </div>
         ) : (
           <div className="two-col-grid">

@@ -184,9 +184,9 @@ export function DeviceIntegrationModal({
         <form onSubmit={handleSave} noValidate>
           <div className="dialog-body form-stack">
             <fieldset className="form-stack">
-              <legend>1. Direct Webhook Forward (Zero Message Storage)</legend>
+              <legend>Webhook</legend>
               <p className="hint" style={{ margin: 0 }}>
-                Every incoming message to <strong>{device.phone_number || device.id}</strong> is forwarded in real time via HTTP POST directly from memory to your endpoint — never saved to the database.
+                Forwards incoming messages for <strong>{device.phone_number || device.id}</strong> via HTTP POST.
               </p>
 
               <div className="checkbox-row">
@@ -366,9 +366,9 @@ export function DeviceIntegrationModal({
             </fieldset>
 
             <fieldset className="form-stack">
-              <legend>2. Scoped API Key for This Device (Your App &rarr; This WA Account)</legend>
+              <legend>Scoped API Keys</legend>
               <p className="hint" style={{ margin: 0 }}>
-                Create or view API Keys scoped to <strong>{device.label || device.id}</strong>. You can also create multi-device keys under <strong>API Keys</strong>.
+                Tokens restricted to <strong>{device.label || device.id}</strong>.
               </p>
 
               {(() => {

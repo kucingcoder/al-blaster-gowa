@@ -243,12 +243,14 @@ export interface Message {
   sent_at: string | null;
 }
 
-export interface PaginatedMessages {
-  items: Message[];
+export interface PaginatedResponse<T> {
+  items: T[];
   total: number;
   limit: number;
   offset: number;
 }
+
+export type PaginatedMessages = PaginatedResponse<Message>;
 
 export interface WorkerSnapshot {
   state: string;

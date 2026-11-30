@@ -60,7 +60,6 @@ export function OverviewPanel({
   onRefresh,
   notify,
 }: OverviewPanelProps) {
-  const stripeId = useId();
   const tableCaptionId = useId();
   const [hoveredDay, setHoveredDay] = useState<number | null>(null);
   const [selectedMsg, setSelectedMsg] = useState<Message | null>(null);
@@ -101,10 +100,7 @@ export function OverviewPanel({
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Gateway Overview</h1>
-          <p className="page-subtitle">
-            Summary of outbound dispatches, pass-through webhook forwarding, and WhatsApp device health.
-          </p>
+          <h1 className="page-title">Overview</h1>
         </div>
         <div className="row-actions">
           <span className="status-pill neutral">
@@ -128,12 +124,10 @@ export function OverviewPanel({
             {worker?.state ?? 'loading'}
           </span>
           <div className="worker-banner-text">
-            <strong>{worker?.detail ?? 'Loading worker status...'}</strong>
+            <strong>{worker?.detail ?? 'Loading status...'}</strong>
             <span>
-              {countdown
-                ? `Next action in ${countdown}`
-                : 'Ready to process queue according to anti-ban rules'}
-              {worker && !worker.within_active_hours ? ' · Currently outside active hours' : ''}
+              {countdown ? `Next action in ${countdown}` : 'Queue active'}
+              {worker && !worker.within_active_hours ? ' · Outside active hours' : ''}
             </span>
           </div>
         </div>
@@ -142,7 +136,7 @@ export function OverviewPanel({
           className="btn btn-sm"
           onClick={() => onNavigate('devices')}
         >
-          Manage Devices ({stats?.devices_ready ?? 0}/{stats?.devices_total ?? 0})
+          Devices ({stats?.devices_ready ?? 0}/{stats?.devices_total ?? 0})
         </button>
       </section>
 
@@ -162,7 +156,7 @@ export function OverviewPanel({
             <p className="stat-value">{stats?.counts.sent_today ?? 0}</p>
             <span className="stat-delta up">Total: {stats?.counts.sent ?? 0}</span>
           </div>
-          <p className="stat-meta">Failed/skipped: {(stats?.counts.failed ?? 0) + (stats?.counts.skipped ?? 0)}</p>
+          <p className="stat-meta">{(stats?.counts.failed ?? 0) + (stats?.counts.skipped ?? 0)} failed or skipped</p>
         </article>
 
         <article className="stat-card">
@@ -181,12 +175,12 @@ export function OverviewPanel({
               {stats?.counts.processing ?? 0} sending
             </span>
           </div>
-          <p className="stat-meta">{stats?.active_campaigns ?? 0} active blast campaigns</p>
+          <p className="stat-meta">{stats?.active_campaigns ?? 0} active campaigns</p>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Active WA Devices</p>
+            <p className="stat-label">Devices</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect x="6" y="2" width="12" height="20" rx="2.5" />
@@ -206,12 +200,12 @@ export function OverviewPanel({
               {(stats?.devices_ready ?? 0) > 0 ? 'Ready' : 'Offline'}
             </span>
           </div>
-          <p className="stat-meta">Standalone Pure-Rust multi-device</p>
+          <p className="stat-meta">{stats?.devices_total ?? 0} registered</p>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
-            <p className="stat-label">Webhook Forward (Zero-Store)</p>
+            <p className="stat-label">Webhooks Today</p>
             <span className="stat-icon-ring" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -223,17 +217,17 @@ export function OverviewPanel({
             <span className={`stat-delta ${(stats?.webhook_failed_today ?? 0) > 0 ? 'down' : 'up'}`}>
               {(stats?.webhook_failed_today ?? 0) > 0
                 ? `${stats?.webhook_failed_today} failed`
-                : 'Pass-through healthy'}
+                : 'Healthy'}
             </span>
           </div>
           <p className="stat-meta">
             <button
               type="button"
               className="btn btn-sm"
-              style={{ padding: '0.1rem 0.5rem', minBlockSize: '24px' }}
+              style={{ padding: '0.1rem 0.55rem', minBlockSize: '24px' }}
               onClick={() => onNavigate('devices')}
             >
-              Configure device webhooks &rarr;
+              Configure
             </button>
           </p>
         </article>
@@ -245,36 +239,22 @@ export function OverviewPanel({
         <article className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">7-Day Delivery Activity</h2>
-              <p className="card-subtitle">Daily sent &amp; failed message distribution</p>
+              <h2 className="card-title">7-Day Activity</h2>
             </div>
             <div className="chart-legend">
               <span className="chart-legend-item">
-                <span className="legend-dot" style={{ background: 'var(--accent)' }} />
+                <span className="legend-dot" style={{ background: 'var(--accent-wave)' }} />
                 Sent
               </span>
               <span className="chart-legend-item">
                 <span className="legend-dot" style={{ background: 'var(--sunset-orange)' }} />
-                Failed/Skipped
+                Failed
               </span>
             </div>
           </div>
 
           <div className="chart-svg-wrap">
             <svg viewBox="0 0 560 225" width="100%" height="225" role="img" aria-label="7-day delivery chart">
-              <defs>
-                <pattern
-                  id={`${stripeId}-wave`}
-                  width="8"
-                  height="8"
-                  patternTransform="rotate(38)"
-                  patternUnits="userSpaceOnUse"
-                >
-                  <rect width="8" height="8" fill="#285bac" />
-                  <line x1="0" y1="0" x2="0" y2="8" stroke="#4cbfdd" strokeOpacity="0.4" strokeWidth="3" />
-                </pattern>
-              </defs>
-
               {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
                 const y = 188 - ratio * 145;
                 const val = Math.round(maxDaily * ratio);
@@ -327,8 +307,8 @@ export function OverviewPanel({
                         width={barW}
                         height={failH}
                         rx="10"
-                        fill="#fb6e30"
-                        opacity={isActive ? 1 : 0.82}
+                        fill="var(--sunset-orange)"
+                        opacity={isActive ? 1 : 0.84}
                       />
                     ) : null}
                     <rect
@@ -337,8 +317,8 @@ export function OverviewPanel({
                       width={barW}
                       height={sentH}
                       rx="14"
-                      fill={`url(#${stripeId}-wave)`}
-                      opacity={isActive || pt.sent > 0 ? 1 : 0.32}
+                      fill="var(--accent-wave)"
+                      opacity={isActive || pt.sent > 0 ? 1 : 0.28}
                     />
                     {isActive ? (
                       <g>
@@ -346,8 +326,8 @@ export function OverviewPanel({
                           cx={x + barW / 2}
                           cy={Math.max(24, (failH > 0 ? failY : sentY) - 4)}
                           r="4.5"
-                          fill="#fcab30"
-                          stroke="#132953"
+                          fill="var(--sunset-amber)"
+                          stroke="var(--ink-strong)"
                           strokeWidth="2.5"
                         />
                         <rect
@@ -355,8 +335,8 @@ export function OverviewPanel({
                           y={Math.max(2, (failH > 0 ? failY : sentY) - 32)}
                           width="68"
                           height="22"
-                          rx="8"
-                          fill="#132953"
+                          rx="11"
+                          fill="var(--ink-strong)"
                         />
                         <text
                           x={x + barW / 2}
@@ -364,9 +344,9 @@ export function OverviewPanel({
                           textAnchor="middle"
                           fontSize="11"
                           fontWeight="700"
-                          fill="#ffffff"
+                          fill="var(--surface)"
                         >
-                          {pt.sent} ok
+                          {pt.sent} sent
                         </text>
                       </g>
                     ) : null}
@@ -392,12 +372,11 @@ export function OverviewPanel({
         <article className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Today&apos;s Device Quotas</h2>
-              <p className="card-subtitle">Usage vs. daily limit per WA number</p>
+              <h2 className="card-title">Daily Device Quotas</h2>
             </div>
             <div className="chart-legend">
               <span className="chart-legend-item">
-                <span className="legend-dot" style={{ background: 'linear-gradient(135deg, var(--accent), var(--accent-wave))' }} />
+                <span className="legend-dot" style={{ background: 'var(--accent-wave)' }} />
                 Used
               </span>
               <span className="chart-legend-item">
@@ -405,22 +384,28 @@ export function OverviewPanel({
                   className="legend-dot"
                   style={{ background: 'var(--surface-hover)', border: '1px solid var(--border-strong)' }}
                 />
-                Capacity
+                Limit
               </span>
             </div>
           </div>
 
           {devices.length === 0 ? (
-            <div style={{ paddingBlock: '2rem', textAlign: 'center' }}>
-              <p style={{ color: 'var(--text-muted)', marginBottom: '0.85rem' }}>
-                No WhatsApp accounts linked yet.
-              </p>
+            <div className="empty-visual">
+              <img
+                src="/illu-devices.webp"
+                alt=""
+                width={480}
+                height={480}
+                decoding="async"
+                className="illu-empty-img"
+              />
+              <p style={{ margin: 0 }}>No devices connected.</p>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => onNavigate('devices')}
               >
-                + Add WA Device
+                + Add Device
               </button>
             </div>
           ) : (
@@ -468,7 +453,7 @@ export function OverviewPanel({
                         style={{
                           inlineSize: `${Math.max(d.sent_today > 0 ? 5 : 0, pct)}%`,
                           blockSize: '100%',
-                          background: 'linear-gradient(90deg, var(--accent) 0%, var(--accent-wave) 100%)',
+                          background: 'var(--accent-wave)',
                           borderRadius: '999px',
                         }}
                       />
@@ -481,33 +466,37 @@ export function OverviewPanel({
         </article>
       </section>
 
-      {/* Bottom Active Queue Table (zero message content retention) */}
+      {/* Bottom Active Queue Table */}
       <section className="card">
         <div className="card-header">
           <div>
             <h2 id={tableCaptionId} className="card-title">
-              Active Outbound Queue
+              Active Queue
             </h2>
-            <p className="card-subtitle">
-              Messages waiting for anti-ban delay (message body is never stored and is deleted automatically after delivery)
-            </p>
           </div>
           <button
             type="button"
             className="btn btn-sm"
             onClick={() => onNavigate('queue')}
           >
-            Manage Queue &rarr;
+            View Queue
           </button>
         </div>
 
         {messages.length === 0 ? (
-          <p style={{ color: 'var(--text-muted)', margin: '0.5rem 0' }}>
-            No active queue items — all deliveries completed with zero message history retained.
-          </p>
+          <div className="empty-visual">
+            <img
+              src="/illu-empty.webp"
+              alt=""
+              width={480}
+              height={480}
+              decoding="async"
+              className="illu-empty-img"
+            />
+            <p style={{ margin: 0 }}>Queue is empty.</p>
+          </div>
         ) : (
           <div
-            tabIndex={0}
             role="region"
             aria-labelledby={tableCaptionId}
             className="table-wrapper"

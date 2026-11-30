@@ -105,10 +105,6 @@ export function MessageDetailModal({ message, onClose }: MessageDetailModalProps
             </div>
           </div>
 
-          <div className="status-pill neutral" style={{ justifyContent: 'flex-start' }}>
-            Pass-Through Mode Active: message body and variables are never stored or displayed in the dashboard, and queue items are deleted automatically upon completion.
-          </div>
-
           {message.last_error ? (
             <div>
               <strong>Last Error (Attempt {message.attempts}/{message.max_attempts})</strong>

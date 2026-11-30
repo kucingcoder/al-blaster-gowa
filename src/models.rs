@@ -431,9 +431,57 @@ pub struct BulkEnqueueRequest {
 pub struct MessageFilterQuery {
     pub status: Option<String>,
     pub campaign_id: Option<String>,
+    pub device_id: Option<String>,
+    pub priority: Option<i64>,
     pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApiKeyFilterQuery {
+    pub role: Option<String>,
+    pub enabled: Option<bool>,
+    pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub paginated: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CampaignFilterQuery {
+    pub status: Option<String>,
+    pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub paginated: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LogFilterQuery {
+    pub level: Option<String>,
+    pub category: Option<String>,
+    pub device_id: Option<String>,
+    pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub paginated: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PaginatedList<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { SettingsPublic } from '../types';
+import { PasswordToggleButton } from './PasswordToggleButton';
 
 interface SettingsPanelProps {
   settings: SettingsPublic | null;
@@ -91,7 +92,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         max_retries: Number(maxRetries),
         auto_pause_error_threshold: Number(autoPauseThreshold),
       });
-      notify('success', 'Settings saved', 'All configuration changes are persisted to SQLite.');
+      notify('success', 'Settings saved');
       onSaved();
     } catch (err) {
       notify('error', 'Failed to save settings', err instanceof Error ? err.message : undefined);
@@ -137,9 +138,9 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
     <div className="form-stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Gateway &amp; Anti-Ban Settings</h1>
+          <h1 className="page-title">Settings</h1>
           <p className="page-subtitle">
-            All configuration is managed in the Web Dashboard and persisted in SQLite — no need to edit <code>.env</code> files.
+            Configure gateway defaults, delivery pacing, and dashboard password.
           </p>
         </div>
       </div>
@@ -148,15 +149,12 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
         <div className="form-stack">
           <section className="card form-stack">
             <div>
-              <h2 className="card-title">WhatsApp Gateway &amp; Identity</h2>
-              <p className="card-subtitle">Device display name in WhatsApp mobile and default sender routing.</p>
+              <h2 className="card-title">Gateway Identity</h2>
             </div>
 
             <div className="field">
-              <label htmlFor="st-wa-name">Gateway Device Name in WhatsApp Mobile</label>
-              <span className="hint">
-                Shown under <em>Linked Devices</em> on future QR / Pairing Code links.
-              </span>
+              <label htmlFor="st-wa-name">Device Name in WhatsApp</label>
+              <span className="hint">Shown under Linked Devices</span>
               <input
                 id="st-wa-name"
                 type="text"
@@ -169,10 +167,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="st-dev-id">Default Device ID / Sender Number (optional)</label>
-                <span className="hint">
-                  Default device ID or WA phone number when an API request omits <code>device_id</code>.
-                </span>
+                <label htmlFor="st-dev-id">Default Device ID (optional)</label>
+                <span className="hint">Fallback when omitted in API requests</span>
                 <input
                   id="st-dev-id"
                   type="text"
@@ -185,7 +181,7 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               </div>
               <div className="field">
                 <label htmlFor="st-cc">Default Country Code</label>
-                <span className="hint">Used to normalize local numbers starting with 0 (e.g. 1, 44, 62)</span>
+                <span className="hint">Normalizes leading 0 numbers (e.g. 62)</span>
                 <input
                   id="st-cc"
                   type="text"
@@ -198,8 +194,8 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
             </div>
 
             <div className="field">
-              <label htmlFor="st-wh-to">Webhook Delivery Timeout (seconds)</label>
-              <span className="hint">HTTP POST timeout for incoming webhook forwarding (3–60 seconds)</span>
+              <label htmlFor="st-wh-to">Webhook Timeout (seconds)</label>
+              <span className="hint">3–60 seconds</span>
               <input
                 id="st-wh-to"
                 type="number"
@@ -211,24 +207,11 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
               />
             </div>
           </section>
-
-          <section className="card form-stack">
-            <div>
-              <h2 className="card-title">Multi-Key REST API Access</h2>
-              <p className="card-subtitle">
-                API keys are managed under <strong>API Keys</strong> (supporting multiple full-access or device-scoped tokens).
-              </p>
-            </div>
-            <p className="hint" style={{ margin: 0 }}>
-              API Keys only authenticate REST API calls (<code>X-API-Key</code> / <code>Authorization: Bearer</code>) and cannot be used to sign into the Web Dashboard.
-            </p>
-          </section>
         </div>
 
         <section className="card form-stack">
           <div>
-            <h2 className="card-title">Smart Anti-Ban Engine</h2>
-            <p className="card-subtitle">Shape outbound pacing to mimic natural human messaging behavior.</p>
+            <h2 className="card-title">Delivery Pacing</h2>
           </div>
 
           <div className="form-grid">
@@ -424,11 +407,11 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
 
       <section className="card form-stack">
         <div>
-          <h2 className="card-title">Web Dashboard Admin Password</h2>
+          <h2 className="card-title">Dashboard Password</h2>
           <p className="card-subtitle">
             {settings?.has_admin_password
-              ? 'Change the password required to sign into the Web Dashboard.'
-              : 'No dashboard password set yet! Create one now to lock Web Dashboard access.'}
+              ? 'Update your dashboard sign-in password.'
+              : 'Set a password to protect dashboard access.'}
           </p>
         </div>
 
@@ -446,14 +429,10 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    aria-pressed={showCurrentPwd}
-                    onClick={() => setShowCurrentPwd((v) => !v)}
-                  >
-                    {showCurrentPwd ? 'Hide' : 'Show'}
-                  </button>
+                  <PasswordToggleButton
+                    visible={showCurrentPwd}
+                    onToggle={() => setShowCurrentPwd((v) => !v)}
+                  />
                 </div>
               </div>
             ) : null}
@@ -471,14 +450,10 @@ export function SettingsPanel({ settings, onSaved, notify }: SettingsPanelProps)
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-pressed={showNewPwd}
-                  onClick={() => setShowNewPwd((v) => !v)}
-                >
-                  {showNewPwd ? 'Hide' : 'Show'}
-                </button>
+                <PasswordToggleButton
+                  visible={showNewPwd}
+                  onToggle={() => setShowNewPwd((v) => !v)}
+                />
               </div>
             </div>
 

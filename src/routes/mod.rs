@@ -959,4 +959,150 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn server_side_datatable_pagination_and_filters_work() {
+        let (app, state) = test_app().await;
+        let cookie = setup_with_password_cookie(&app, "secret123").await;
+
+        for (id, label) in [("dev-a", "Alpha"), ("dev-b", "Beta")] {
+            let (st, _, _) = req_full(
+                &app,
+                Method::POST,
+                "/api/devices",
+                Some(json!({ "id": id, "label": label, "auto_connect": false })),
+                None,
+                Some(&cookie),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+        }
+
+        for (phone, dev, prio) in [
+            ("628111000001", "dev-a", 0),
+            ("628111000002", "dev-a", 10),
+            ("628111000003", "dev-b", 10),
+        ] {
+            let (st, _, _) = req_full(
+                &app,
+                Method::POST,
+                "/api/messages",
+                Some(json!({
+                    "phone": phone,
+                    "message": "Ping",
+                    "device_id": dev,
+                    "priority": prio
+                })),
+                None,
+                Some(&cookie),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+        }
+
+        let (st, _, msg_page) = req_full(
+            &app,
+            Method::GET,
+            "/api/messages?priority=10&sort_by=recipient&sort_dir=asc&limit=1&offset=1",
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(msg_page["total"], 2);
+        assert_eq!(msg_page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(msg_page["items"][0]["recipient"], "628111000003");
+
+        let (st, _, dev_filtered) = req_full(
+            &app,
+            Method::GET,
+            "/api/messages?device_id=dev-a",
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(dev_filtered["total"], 2);
+
+        state
+            .log_activity("warn", "worker", Some("dev-a"), "Cooldown triggered", None)
+            .await;
+        state
+            .log_activity("error", "webhook", Some("dev-b"), "Webhook timeout", None)
+            .await;
+
+        let (st, _, log_page) = req_full(
+            &app,
+            Method::GET,
+            "/api/logs?paginated=true&level=warn&category=worker&search=Cooldown&limit=10&offset=0",
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(log_page["total"], 1);
+        assert_eq!(log_page["items"][0]["device_id"], "dev-a");
+
+        for cname in ["Campaign Alpha", "Campaign Beta"] {
+            let (st, _, _) = req_full(
+                &app,
+                Method::POST,
+                "/api/messages/bulk",
+                Some(json!({
+                    "campaign_name": cname,
+                    "template_text": "Hi {{name}}",
+                    "recipients": [{ "phone": "628111000009", "variables": { "name": "Test" } }]
+                })),
+                None,
+                Some(&cookie),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+        }
+
+        let (st, _, camp_page) = req_full(
+            &app,
+            Method::GET,
+            "/api/campaigns?paginated=true&search=Beta&limit=10&offset=0",
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(camp_page["total"], 1);
+        assert_eq!(camp_page["items"][0]["name"], "Campaign Beta");
+
+        for (kname, krole, devs) in [
+            ("Key One", "scoped", json!(["dev-a"])),
+            ("Key Two", "master", json!([])),
+        ] {
+            let (st, _, _) = req_full(
+                &app,
+                Method::POST,
+                "/api/keys",
+                Some(json!({ "name": kname, "role": krole, "allowed_device_ids": devs })),
+                None,
+                Some(&cookie),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+        }
+
+        let (st, _, key_page) = req_full(
+            &app,
+            Method::GET,
+            "/api/keys?paginated=true&role=master&enabled=true&search=Two&limit=10&offset=0",
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(key_page["total"], 1);
+        assert_eq!(key_page["items"][0]["name"], "Key Two");
+    }
 }

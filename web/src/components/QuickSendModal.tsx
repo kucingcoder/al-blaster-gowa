@@ -108,7 +108,7 @@ export function QuickSendModal({
   return (
     <dialog ref={dialogRef} aria-labelledby={titleId} {...({ closedby: 'closerequest' } as Record<string, string>)}>
       <div className="dialog-header">
-        <h1 id={titleId}>Send Message to Queue</h1>
+        <h1 id={titleId}>Send Message</h1>
         <button
           type="button"
           className="btn btn-sm"
@@ -293,7 +293,7 @@ export function QuickSendModal({
               onChange={(e) => setAutoFailover(e.target.checked)}
             />
             <label htmlFor="qs-failover">
-              Auto-failover to another device if primary device has issues (disconnected, timelock, errors, or daily quota reached)
+              Auto-failover to another healthy device
             </label>
           </div>
 
@@ -305,7 +305,7 @@ export function QuickSendModal({
               onChange={(e) => setBypassHours(e.target.checked)}
             />
             <label htmlFor="qs-bypass">
-              Send outside active hours if needed (bypass active hours)
+              Bypass active hours
             </label>
           </div>
         </div>
@@ -319,7 +319,7 @@ export function QuickSendModal({
             Cancel
           </button>
           <button type="submit" className="btn btn-primary" disabled={submitting}>
-            {submitting ? 'Enqueueing...' : 'Enqueue Message'}
+            {submitting ? 'Sending...' : 'Send Message'}
           </button>
         </div>
       </form>
