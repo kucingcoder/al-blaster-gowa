@@ -1,7 +1,7 @@
 {
   "name": "al-blaster-web",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.26.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
