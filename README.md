@@ -42,7 +42,9 @@ This automatically registers the signed APT repository, installs `al-blaster`, a
 1. Sign in to the Web Dashboard using your admin password.
 2. Open **Devices**, add a device, and link it via **QR Code Scan** or an **8-character Pairing Code** from WhatsApp on your phone (*Linked Devices*).
 
-### 4. Update
+## How to Update
+
+Run this command in your terminal to update:
 
 ```bash
 sudo apt-get update && sudo apt-get upgrade
