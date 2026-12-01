@@ -48,10 +48,10 @@ This automatically registers the signed APT repository, installs `al-blaster`, a
 
 ## How to Update
 
-Run this command in your terminal to update:
+Run this command in your terminal to update only `al-blaster`:
 
 ```bash
-sudo apt-get update && sudo apt-get upgrade
+sudo apt-get update && sudo apt-get install --only-upgrade al-blaster
 ```
 
 ---
