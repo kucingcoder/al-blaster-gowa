@@ -17,6 +17,10 @@ A lightweight, standalone **WhatsApp Gateway & Bulk Message Blaster** built in p
 | :---: | :---: |
 | ![WhatsApp Devices](docs/screenshots/devices.png) | ![Outbound Queue DataTable](docs/screenshots/queue.png) |
 
+| Bulk Campaigns | Gateway & Anti-Ban Settings |
+| :---: | :---: |
+| ![Bulk Campaigns](docs/screenshots/campaigns.png) | ![Gateway Settings](docs/screenshots/settings.png) |
+
 ---
 
 ## Quick Install & Usage (End Users)

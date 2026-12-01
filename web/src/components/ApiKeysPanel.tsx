@@ -3,6 +3,7 @@ import { api } from '../api';
 import { useServerTable } from '../hooks/useServerTable';
 import type { ApiKeyItem, CreatedApiKeyResponse, Device } from '../types';
 import { formatTimestamp } from '../utils';
+import { ConfirmDialog } from './ConfirmDialog';
 import { DataTable, type DataTableColumn } from './DataTable';
 
 interface ApiKeysPanelProps {
@@ -25,6 +26,9 @@ export function ApiKeysPanel({
   notify,
 }: ApiKeysPanelProps) {
   const captionId = useId();
+  const createDialogRef = useRef<HTMLDialogElement>(null);
+  const createTitleId = useId();
+  const [createModalOpen, setCreateModalOpen] = useState(false);
   const [name, setName] = useState('');
   const [role, setRole] = useState<'master' | 'scoped'>('scoped');
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
@@ -43,6 +47,7 @@ export function ApiKeysPanel({
   const [editDevices, setEditDevices] = useState<string[]>([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<ApiKeyItem | null>(null);
 
   const filters = useMemo(
     () => ({ role: roleFilter, enabled: enabledFilter }),
@@ -68,6 +73,27 @@ export function ApiKeysPanel({
   });
 
   useEffect(() => {
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    if (createModalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!createModalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [createModalOpen]);
+
+  useEffect(() => {
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    const onClose = () => {
+      dialog.returnValue = '';
+      setCreateModalOpen(false);
+    };
+    dialog.addEventListener('close', onClose);
+    return () => dialog.removeEventListener('close', onClose);
+  }, []);
+
+  useEffect(() => {
     const dialog = editDialogRef.current;
     if (!dialog) return;
     if (editingKey && !dialog.open) {
@@ -76,6 +102,27 @@ export function ApiKeysPanel({
       dialog.close();
     }
   }, [editingKey]);
+
+  useEffect(() => {
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    if (createModalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!createModalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [createModalOpen]);
+
+  useEffect(() => {
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    const onClose = () => {
+      dialog.returnValue = '';
+      setCreateModalOpen(false);
+    };
+    dialog.addEventListener('close', onClose);
+    return () => dialog.removeEventListener('close', onClose);
+  }, []);
 
   useEffect(() => {
     const dialog = editDialogRef.current;
@@ -132,6 +179,7 @@ export function ApiKeysPanel({
       if (role === 'scoped') {
         setSelectedDevices([]);
       }
+      createDialogRef.current?.close();
       notify('success', 'API Key created', 'Save the token shown above.');
       table.refresh();
       onRefresh();
@@ -193,10 +241,7 @@ export function ApiKeysPanel({
     }
   };
 
-  const handleDelete = async (item: ApiKeyItem) => {
-    if (!window.confirm(`Permanently delete API Key "${item.name}"?`)) {
-      return;
-    }
+  const executeDelete = async (item: ApiKeyItem) => {
     setBusyId(item.id);
     try {
       await api.deleteApiKey(item.id);
@@ -306,7 +351,7 @@ export function ApiKeysPanel({
               type="button"
               className="btn btn-sm btn-danger"
               disabled={busy}
-              onClick={() => void handleDelete(k)}
+              onClick={() => setConfirmDeleteKey(k)}
             >
               Delete
             </button>
@@ -325,7 +370,16 @@ export function ApiKeysPanel({
             Manage REST API tokens for external apps.
           </p>
         </div>
-        <span className="status-pill coral">{table.total} Keys</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <span className="status-pill coral">{table.total} Keys</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setCreateModalOpen(true)}
+          >
+            + Create API Key
+          </button>
+        </div>
       </div>
 
       {revealedKey ? (
@@ -377,88 +431,6 @@ export function ApiKeysPanel({
   -d '{"phone": "15550101234", "message": "Test from ${revealedKey.key.name}"}'`}</pre>
         </section>
       ) : null}
-
-      <section className="card form-stack">
-        <div>
-          <h2 className="card-title">Create API Key</h2>
-        </div>
-
-        <form className="form-stack" onSubmit={handleCreate}>
-          <div className="field">
-            <label htmlFor="ak-name">Name</label>
-            <input
-              id="ak-name"
-              type="text"
-              required
-              maxLength={80}
-              placeholder="e.g. Storefront Backend"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-
-          <fieldset className="form-stack">
-            <legend>Scope</legend>
-            <div className="preset-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
-              <button
-                type="button"
-                className={`preset-btn ${role === 'scoped' ? 'selected' : ''}`}
-                onClick={() => setRole('scoped')}
-              >
-                <strong style={{ fontSize: '0.88rem' }}>Scoped (Recommended)</strong>
-                <span className="hint">Selected devices only</span>
-              </button>
-              <button
-                type="button"
-                className={`preset-btn ${role === 'master' ? 'selected' : ''}`}
-                onClick={() => setRole('master')}
-              >
-                <strong style={{ fontSize: '0.88rem' }}>Full Access</strong>
-                <span className="hint">All devices and gateway endpoints</span>
-              </button>
-            </div>
-          </fieldset>
-
-          {role === 'scoped' ? (
-            <fieldset className="form-stack">
-              <legend>Allowed Devices</legend>
-              {devices.length === 0 ? (
-                <p className="hint" style={{ margin: 0 }}>
-                  No devices available. Add a device first or choose Full Access.
-                </p>
-              ) : (
-                <div className="device-check-grid">
-                  {devices.map((d) => (
-                    <label key={d.id} className="device-check-tile">
-                      <input
-                        type="checkbox"
-                        checked={selectedDevices.includes(d.id)}
-                        onChange={() => toggleCreateDevice(d.id)}
-                      />
-                      <span>
-                        <strong style={{ display: 'block', fontSize: '0.84rem' }}>
-                          {d.label || d.id}
-                        </strong>
-                        <span className="hint mono">{d.phone_number || d.id}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </fieldset>
-          ) : null}
-
-          <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={creating}
-            >
-              {creating ? 'Generating...' : 'Generate API Key'}
-            </button>
-          </div>
-        </form>
-      </section>
 
       <section className="card form-stack">
         <div className="card-header">
@@ -524,6 +496,104 @@ export function ApiKeysPanel({
           }
         />
       </section>
+
+      <dialog
+        ref={createDialogRef}
+        aria-labelledby={createTitleId}
+        {...({ closedby: 'closerequest' } as Record<string, string>)}
+      >
+        <div className="dialog-header">
+          <h1 id={createTitleId}>Create API Key</h1>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Close dialog"
+            onClick={() => createDialogRef.current?.close()}
+          >
+            Close
+          </button>
+        </div>
+        <form onSubmit={handleCreate}>
+          <div className="dialog-body form-stack">
+            <div className="field">
+              <label htmlFor="ak-name">Name</label>
+              <input
+                id="ak-name"
+                type="text"
+                required
+                autoFocus
+                maxLength={80}
+                placeholder="e.g. Storefront Backend"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+
+            <fieldset className="form-stack">
+              <legend>Scope</legend>
+              <div className="preset-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
+                <button
+                  type="button"
+                  className={`preset-btn ${role === 'scoped' ? 'selected' : ''}`}
+                  onClick={() => setRole('scoped')}
+                >
+                  <strong style={{ fontSize: '0.88rem' }}>Scoped (Recommended)</strong>
+                  <span className="hint">Selected devices only</span>
+                </button>
+                <button
+                  type="button"
+                  className={`preset-btn ${role === 'master' ? 'selected' : ''}`}
+                  onClick={() => setRole('master')}
+                >
+                  <strong style={{ fontSize: '0.88rem' }}>Full Access</strong>
+                  <span className="hint">All devices and gateway endpoints</span>
+                </button>
+              </div>
+            </fieldset>
+
+            {role === 'scoped' ? (
+              <fieldset className="form-stack">
+                <legend>Allowed Devices</legend>
+                {devices.length === 0 ? (
+                  <p className="hint" style={{ margin: 0 }}>
+                    No devices available. Add a device first or choose Full Access.
+                  </p>
+                ) : (
+                  <div className="device-check-grid">
+                    {devices.map((d) => (
+                      <label key={d.id} className="device-check-tile">
+                        <input
+                          type="checkbox"
+                          checked={selectedDevices.includes(d.id)}
+                          onChange={() => toggleCreateDevice(d.id)}
+                        />
+                        <span>
+                          <strong style={{ display: 'block', fontSize: '0.84rem' }}>
+                            {d.label || d.id}
+                          </strong>
+                          <span className="hint mono">{d.phone_number || d.id}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </fieldset>
+            ) : null}
+          </div>
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => createDialogRef.current?.close()}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={creating}>
+              {creating ? 'Generating...' : 'Generate API Key'}
+            </button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog
         ref={editDialogRef}
@@ -601,6 +671,19 @@ export function ApiKeysPanel({
           </form>
         ) : null}
       </dialog>
+
+      <ConfirmDialog
+        open={confirmDeleteKey !== null}
+        title={`Delete API Key "${confirmDeleteKey?.name ?? ''}"?`}
+        description="Any application using this key will immediately stop authenticating."
+        confirmLabel="Delete Key"
+        onConfirm={() => {
+          const target = confirmDeleteKey;
+          setConfirmDeleteKey(null);
+          if (target) void executeDelete(target);
+        }}
+        onCancel={() => setConfirmDeleteKey(null)}
+      />
     </div>
   );
 }

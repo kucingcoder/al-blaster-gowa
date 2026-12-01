@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api';
 import type { ApiKeyItem, Device, PairingSnapshot, SettingsPublic } from '../types';
 import { formatTimestamp, statusLabel } from '../utils';
+import { ConfirmDialog } from './ConfirmDialog';
 import { DeviceIntegrationModal } from './DeviceIntegrationModal';
 
 interface DevicesPanelProps {
@@ -12,6 +13,131 @@ interface DevicesPanelProps {
   onPairingSnapshot: (snap: PairingSnapshot) => void;
   onRefresh: () => void;
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
+}
+
+interface DeviceMenuProps {
+  device: Device;
+  isConnected: boolean;
+  isBusy: boolean;
+  hasQr: boolean;
+  hasCooldown: boolean;
+  hasTimelock: boolean;
+  onConnect: () => void;
+  onDisconnect: () => void;
+  onOpenIntegration: () => void;
+  onEditLimit: () => void;
+  onToggleEnabled: () => void;
+  onClearCooldown: () => void;
+  onResetErrors: () => void;
+  onLogout: () => void;
+  onDelete: () => void;
+}
+
+function DeviceActionMenu({
+  device,
+  isConnected,
+  isBusy,
+  hasQr,
+  hasCooldown,
+  hasTimelock,
+  onConnect,
+  onDisconnect,
+  onOpenIntegration,
+  onEditLimit,
+  onToggleEnabled,
+  onClearCooldown,
+  onResetErrors,
+  onLogout,
+  onDelete,
+}: DeviceMenuProps) {
+  const menuId = useId();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const run = (fn: () => void) => {
+    if (typeof menuRef.current?.hidePopover === 'function') {
+      try {
+        menuRef.current.hidePopover();
+      } catch {
+        // ignore
+      }
+    }
+    fn();
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className="btn-dots"
+        aria-label={`Actions for ${device.label || device.id}`}
+        disabled={isBusy}
+        {...({ popovertarget: menuId } as Record<string, string>)}
+      >
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="12" cy="5" r="2" />
+          <circle cx="12" cy="12" r="2" />
+          <circle cx="12" cy="19" r="2" />
+        </svg>
+      </button>
+
+      <div
+        ref={menuRef}
+        id={menuId}
+        className="device-action-menu"
+        {...({ popover: 'auto' } as Record<string, string>)}
+      >
+        {!isConnected ? (
+          <button type="button" className="menu-item" onClick={() => run(onConnect)}>
+            {hasQr ? 'Reload QR' : 'Connect / QR'}
+          </button>
+        ) : (
+          <button type="button" className="menu-item" onClick={() => run(onDisconnect)}>
+            Disconnect
+          </button>
+        )}
+
+        <button type="button" className="menu-item" onClick={() => run(onOpenIntegration)}>
+          API &amp; Webhook
+        </button>
+
+        <button type="button" className="menu-item" onClick={() => run(onEditLimit)}>
+          Daily Limit
+        </button>
+
+        {hasCooldown ? (
+          <button type="button" className="menu-item" onClick={() => run(onClearCooldown)}>
+            End Cooldown
+          </button>
+        ) : null}
+
+        {hasTimelock || device.consecutive_errors > 0 ? (
+          <button type="button" className="menu-item" onClick={() => run(onResetErrors)}>
+            Reset Timelock / Errors
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          className={`menu-item ${device.enabled ? 'warn' : ''}`}
+          onClick={() => run(onToggleEnabled)}
+        >
+          {device.enabled ? 'Disable' : 'Enable'}
+        </button>
+
+        <hr className="menu-sep" />
+
+        {isConnected || device.gowa_state === 'connecting' || device.gowa_state === 'pairing' ? (
+          <button type="button" className="menu-item warn" onClick={() => run(onLogout)}>
+            Logout WA
+          </button>
+        ) : null}
+
+        <button type="button" className="menu-item danger" onClick={() => run(onDelete)}>
+          Delete
+        </button>
+      </div>
+    </>
+  );
 }
 
 export function DevicesPanel({
@@ -25,12 +151,21 @@ export function DevicesPanel({
 }: DevicesPanelProps) {
   const [syncing, setSyncing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [limitDrafts, setLimitDrafts] = useState<Record<string, string>>({});
-  const [showAddForm, setShowAddForm] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
   const [newLabel, setNewLabel] = useState('');
-  const [newId, setNewId] = useState('');
-  const [newPairPhone, setNewPairPhone] = useState('');
   const [creating, setCreating] = useState(false);
+  const addDialogRef = useRef<HTMLDialogElement>(null);
+  const addTitleId = useId();
+
+  const [limitDevice, setLimitDevice] = useState<Device | null>(null);
+  const [limitValue, setLimitValue] = useState('');
+  const [savingLimit, setSavingLimit] = useState(false);
+  const limitDialogRef = useRef<HTMLDialogElement>(null);
+  const limitTitleId = useId();
+  const [confirmAction, setConfirmAction] = useState<{
+    type: 'logout' | 'delete';
+    device: Device;
+  } | null>(null);
 
   const [openPairingMap, setOpenPairingMap] = useState<Record<string, boolean>>({});
   const [pairPhoneDrafts, setPairPhoneDrafts] = useState<Record<string, string>>({});
@@ -63,6 +198,70 @@ export function DevicesPanel({
     return () => window.clearInterval(timer);
   }, [activePairingIds.join(','), onPairingSnapshot]);
 
+  useEffect(() => {
+    const dialog = addDialogRef.current;
+    if (!dialog) return;
+    if (addModalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!addModalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [addModalOpen]);
+
+  useEffect(() => {
+    const dialog = addDialogRef.current;
+    if (!dialog) return;
+    const handleClose = () => {
+      dialog.returnValue = '';
+      setAddModalOpen(false);
+    };
+    dialog.addEventListener('close', handleClose);
+    return () => dialog.removeEventListener('close', handleClose);
+  }, []);
+
+  useEffect(() => {
+    const dialog = limitDialogRef.current;
+    if (!dialog) return;
+    if (limitDevice && !dialog.open) {
+      dialog.showModal();
+    } else if (!limitDevice && dialog.open) {
+      dialog.close();
+    }
+  }, [limitDevice]);
+
+  useEffect(() => {
+    const dialog = limitDialogRef.current;
+    if (!dialog) return;
+    const handleClose = () => {
+      dialog.returnValue = '';
+      setLimitDevice(null);
+    };
+    dialog.addEventListener('close', handleClose);
+    return () => dialog.removeEventListener('close', handleClose);
+  }, []);
+
+  const openLimitModal = (d: Device) => {
+    setLimitValue(d.daily_limit_override != null ? String(d.daily_limit_override) : '');
+    setLimitDevice(d);
+  };
+
+  const handleSaveLimit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!limitDevice) return;
+    const parsed = limitValue.trim() === '' ? null : Number(limitValue);
+    setSavingLimit(true);
+    try {
+      await api.updateDevice(limitDevice.id, { daily_limit_override: parsed });
+      notify('success', 'Device quota updated');
+      limitDialogRef.current?.close();
+      onRefresh();
+    } catch (err) {
+      notify('error', 'Device update failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingLimit(false);
+    }
+  };
+
   const handleSync = async () => {
     setSyncing(true);
     try {
@@ -81,18 +280,14 @@ export function DevicesPanel({
     setCreating(true);
     try {
       const created = await api.createDevice({
-        id: newId.trim() || undefined,
         label: newLabel.trim() || undefined,
-        phone_number: newPairPhone.trim() || undefined,
         auto_connect: true,
       });
       setOpenPairingMap((prev) => ({ ...prev, [created.id]: true }));
       const snap = await api.getDevicePairing(created.id).catch(() => null);
       if (snap) onPairingSnapshot(snap);
       setNewLabel('');
-      setNewId('');
-      setNewPairPhone('');
-      setShowAddForm(false);
+      addDialogRef.current?.close();
       notify(
         'success',
         'Device added',
@@ -135,14 +330,7 @@ export function DevicesPanel({
     }
   };
 
-  const handleLogout = async (d: Device) => {
-    if (
-      !window.confirm(
-        `Log out WhatsApp for "${d.label || d.id}"? You will need to scan QR / pair again to use this account.`,
-      )
-    ) {
-      return;
-    }
+  const executeLogout = async (d: Device) => {
     setBusyId(d.id);
     try {
       await api.logoutDevice(d.id);
@@ -156,14 +344,7 @@ export function DevicesPanel({
     }
   };
 
-  const handleDelete = async (d: Device) => {
-    if (
-      !window.confirm(
-        `Permanently delete device "${d.label || d.id}" and its session database?`,
-      )
-    ) {
-      return;
-    }
+  const executeDelete = async (d: Device) => {
     setBusyId(d.id);
     try {
       await api.deleteDevice(d.id);
@@ -173,6 +354,17 @@ export function DevicesPanel({
       notify('error', 'Failed to delete device', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleConfirmAction = () => {
+    const pending = confirmAction;
+    setConfirmAction(null);
+    if (!pending) return;
+    if (pending.type === 'logout') {
+      void executeLogout(pending.device);
+    } else {
+      void executeDelete(pending.device);
     }
   };
 
@@ -234,9 +426,9 @@ export function DevicesPanel({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => setShowAddForm((v) => !v)}
+            onClick={() => setAddModalOpen(true)}
           >
-            {showAddForm ? 'Close' : '+ Add Device'}
+            + Add Device
           </button>
           <button
             type="button"
@@ -250,68 +442,6 @@ export function DevicesPanel({
       </div>
 
       <section className="card form-stack">
-        {showAddForm ? (
-          <form
-            onSubmit={handleCreate}
-            style={{
-              border: '1px solid var(--border)',
-              borderRadius: '14px',
-              padding: '1rem',
-              background: 'var(--surface-alt)',
-            }}
-            className="form-stack"
-          >
-            <strong style={{ fontSize: '0.95rem' }}>Add WhatsApp Device</strong>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="new-dev-label">Label</label>
-                <input
-                  id="new-dev-label"
-                  type="text"
-                  placeholder="e.g. Primary WA"
-                  value={newLabel}
-                  onChange={(e) => setNewLabel(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="new-dev-id">Device ID (optional)</label>
-                <span className="hint">Auto-generated if blank</span>
-                <input
-                  id="new-dev-id"
-                  type="text"
-                  className="mono"
-                  placeholder="wa-primary"
-                  value={newId}
-                  onChange={(e) => setNewId(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="new-dev-phone">Phone for Pairing Code (optional)</label>
-                <span className="hint">Leave blank to scan QR</span>
-                <input
-                  id="new-dev-phone"
-                  type="text"
-                  placeholder="15550101234"
-                  value={newPairPhone}
-                  onChange={(e) => setNewPairPhone(e.target.value)}
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button type="submit" className="btn btn-primary" disabled={creating}>
-                {creating ? 'Starting...' : 'Create & Pair'}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setShowAddForm(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : null}
-
         {devices.length === 0 ? (
           <div className="empty-visual">
             <img
@@ -335,13 +465,12 @@ export function DevicesPanel({
                 effectiveLimit > 0
                   ? Math.min(100, Math.round((d.sent_today / effectiveLimit) * 100))
                   : 0;
-              const hasCooldown =
-                d.cooldown_until && new Date(d.cooldown_until).getTime() > Date.now();
-              const hasTimelock =
-                d.timelock_until && new Date(d.timelock_until).getTime() > Date.now();
-              const limitDraft =
-                limitDrafts[d.id] ??
-                (d.daily_limit_override != null ? String(d.daily_limit_override) : '');
+              const hasCooldown = Boolean(
+                d.cooldown_until && new Date(d.cooldown_until).getTime() > Date.now(),
+              );
+              const hasTimelock = Boolean(
+                d.timelock_until && new Date(d.timelock_until).getTime() > Date.now(),
+              );
               const snap = pairings[d.id];
               const isConnected = d.gowa_state === 'logged_in';
               const isBusy = busyId === d.id;
@@ -380,30 +509,63 @@ export function DevicesPanel({
                         ID: {d.id} {d.phone_number ? `· ${d.phone_number}` : ''}
                       </div>
                     </div>
-                    <span
-                      className={`status-pill ${
-                        !d.enabled
-                          ? 'neutral'
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <span
+                        className={`status-pill ${
+                          !d.enabled
+                            ? 'neutral'
+                            : hasTimelock
+                              ? 'danger'
+                              : d.gowa_state === 'logged_in'
+                                ? hasCooldown
+                                  ? 'warn'
+                                  : 'ok'
+                                : d.gowa_state === 'connecting' || d.gowa_state === 'pairing'
+                                  ? 'info'
+                                  : 'danger'
+                        }`}
+                      >
+                        <span className="dot" aria-hidden="true" />
+                        {!d.enabled
+                          ? 'Disabled'
                           : hasTimelock
-                            ? 'danger'
-                            : d.gowa_state === 'logged_in'
-                              ? hasCooldown
-                                ? 'warn'
-                                : 'ok'
-                              : d.gowa_state === 'connecting' || d.gowa_state === 'pairing'
-                                ? 'info'
-                                : 'danger'
-                      }`}
-                    >
-                      <span className="dot" aria-hidden="true" />
-                      {!d.enabled
-                        ? 'Disabled'
-                        : hasTimelock
-                          ? 'Timelock'
-                          : hasCooldown
-                            ? 'Cooldown'
-                            : statusLabel(d.gowa_state)}
-                    </span>
+                            ? 'Timelock'
+                            : hasCooldown
+                              ? 'Cooldown'
+                              : statusLabel(d.gowa_state)}
+                      </span>
+                      <DeviceActionMenu
+                        device={d}
+                        isConnected={isConnected}
+                        isBusy={isBusy}
+                        hasQr={Boolean(snap?.qr_svg)}
+                        hasCooldown={hasCooldown}
+                        hasTimelock={hasTimelock}
+                        onConnect={() => void handleConnect(d.id)}
+                        onDisconnect={() => void handleDisconnect(d.id)}
+                        onOpenIntegration={() => setIntegrationDevice(d)}
+                        onEditLimit={() => openLimitModal(d)}
+                        onToggleEnabled={() =>
+                          void patchDevice(
+                            d.id,
+                            { enabled: !d.enabled },
+                            d.enabled ? 'Device disabled' : 'Device enabled',
+                          )
+                        }
+                        onClearCooldown={() =>
+                          void patchDevice(d.id, { clear_cooldown: true }, 'Cooldown cleared')
+                        }
+                        onResetErrors={() =>
+                          void patchDevice(
+                            d.id,
+                            { clear_timelock: true, reset_errors: true },
+                            'Timelock & error counter reset',
+                          )
+                        }
+                        onLogout={() => setConfirmAction({ type: 'logout', device: d })}
+                        onDelete={() => setConfirmAction({ type: 'delete', device: d })}
+                      />
+                    </div>
                   </div>
 
                   {/* Per-Device API Key & Webhook Status Strip */}
@@ -598,46 +760,13 @@ export function DevicesPanel({
                     </div>
                   ) : null}
                   {d.last_error ? (
-                    <div style={{ fontSize: '0.8rem', color: 'var(--danger)', marginBottom: '0.6rem' }}>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--danger)', marginBottom: '0.2rem' }}>
                       Last error ({d.consecutive_errors}x): {d.last_error}
                     </div>
                   ) : null}
 
-                  <div className="field" style={{ marginBottom: '0.75rem' }}>
-                    <label htmlFor={`cap-${d.id}`}>
-                      Daily Limit Override (blank = use global)
-                    </label>
-                    <div style={{ display: 'flex', gap: '0.45rem' }}>
-                      <input
-                        id={`cap-${d.id}`}
-                        type="number"
-                        min={0}
-                        placeholder={String(settings?.daily_limit_per_device ?? 250)}
-                        value={limitDraft}
-                        onChange={(e) =>
-                          setLimitDrafts((prev) => ({ ...prev, [d.id]: e.target.value }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isBusy}
-                        onClick={() => {
-                          const parsed = limitDraft.trim() === '' ? null : Number(limitDraft);
-                          void patchDevice(
-                            d.id,
-                            { daily_limit_override: parsed },
-                            'Device quota updated',
-                          );
-                        }}
-                      >
-                        Save
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="row-actions" style={{ flexWrap: 'wrap' }}>
-                    {!isConnected ? (
+                  {!isConnected && !showPairingBox ? (
+                    <div style={{ marginTop: '0.65rem' }}>
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
@@ -646,100 +775,132 @@ export function DevicesPanel({
                       >
                         {snap?.qr_svg ? 'Reload QR' : 'Connect / QR'}
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isBusy}
-                        onClick={() => void handleDisconnect(d.id)}
-                      >
-                        Disconnect
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setIntegrationDevice(d)}
-                    >
-                      API &amp; Webhook
-                    </button>
-
-                    {(isConnected || d.gowa_state === 'connecting' || d.gowa_state === 'pairing') ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-warn"
-                        disabled={isBusy}
-                        onClick={() => void handleLogout(d)}
-                      >
-                        Logout WA
-                      </button>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${d.enabled ? 'btn-warn' : 'btn-primary'}`}
-                      disabled={isBusy}
-                      onClick={() =>
-                        void patchDevice(
-                          d.id,
-                          { enabled: !d.enabled },
-                          d.enabled ? 'Device disabled' : 'Device enabled',
-                        )
-                      }
-                    >
-                      {d.enabled ? 'Disable' : 'Enable'}
-                    </button>
-
-                    {hasCooldown ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isBusy}
-                        onClick={() =>
-                          void patchDevice(
-                            d.id,
-                            { clear_cooldown: true },
-                            'Cooldown cleared',
-                          )
-                        }
-                      >
-                        End Cooldown
-                      </button>
-                    ) : null}
-
-                    {hasTimelock || d.consecutive_errors > 0 ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isBusy}
-                        onClick={() =>
-                          void patchDevice(
-                            d.id,
-                            { clear_timelock: true, reset_errors: true },
-                            'Timelock & error counter reset',
-                          )
-                        }
-                      >
-                        Reset Timelock/Errors
-                      </button>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      disabled={isBusy}
-                      onClick={() => void handleDelete(d)}
-                    >
-                      Delete
-                    </button>
-                  </div>
+                    </div>
+                  ) : null}
                 </article>
               );
             })}
           </div>
         )}
       </section>
+
+      <dialog
+        ref={addDialogRef}
+        aria-labelledby={addTitleId}
+        {...({ closedby: 'closerequest' } as Record<string, string>)}
+      >
+        <div className="dialog-header">
+          <h1 id={addTitleId}>Add Device</h1>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Close dialog"
+            onClick={() => addDialogRef.current?.close()}
+          >
+            Close
+          </button>
+        </div>
+
+        <form onSubmit={handleCreate}>
+          <div className="dialog-body form-stack">
+            <div className="field">
+              <label htmlFor="new-dev-label">Label</label>
+              <input
+                id="new-dev-label"
+                type="text"
+                autoFocus
+                placeholder="e.g. Primary WA"
+                value={newLabel}
+                onChange={(e) => setNewLabel(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => addDialogRef.current?.close()}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={creating}>
+              {creating ? 'Starting...' : 'Create & Pair'}
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog
+        ref={limitDialogRef}
+        aria-labelledby={limitTitleId}
+        {...({ closedby: 'closerequest' } as Record<string, string>)}
+      >
+        <div className="dialog-header">
+          <h1 id={limitTitleId}>
+            Daily Limit — {limitDevice ? limitDevice.label || limitDevice.id : ''}
+          </h1>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Close dialog"
+            onClick={() => limitDialogRef.current?.close()}
+          >
+            Close
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveLimit}>
+          <div className="dialog-body form-stack">
+            <div className="field">
+              <label htmlFor="edit-dev-limit">Daily Limit Override</label>
+              <span className="hint">
+                Leave blank to use global limit ({settings?.daily_limit_per_device ?? 250}/day)
+              </span>
+              <input
+                id="edit-dev-limit"
+                type="number"
+                min={0}
+                autoFocus
+                placeholder={String(settings?.daily_limit_per_device ?? 250)}
+                value={limitValue}
+                onChange={(e) => setLimitValue(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => limitDialogRef.current?.close()}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={savingLimit}>
+              {savingLimit ? 'Saving...' : 'Save'}
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        title={
+          confirmAction?.type === 'logout'
+            ? `Log out "${confirmAction.device.label || confirmAction.device.id}"?`
+            : `Delete "${confirmAction?.device.label || confirmAction?.device.id || ''}"?`
+        }
+        description={
+          confirmAction?.type === 'logout'
+            ? 'You will need to scan QR or enter a pairing code again to reconnect this WhatsApp account.'
+            : 'This permanently deletes the device and its WhatsApp session database.'
+        }
+        confirmLabel={confirmAction?.type === 'logout' ? 'Log Out' : 'Delete Device'}
+        tone={confirmAction?.type === 'logout' ? 'warn' : 'danger'}
+        onConfirm={handleConfirmAction}
+        onCancel={() => setConfirmAction(null)}
+      />
 
       <DeviceIntegrationModal
         device={integrationDevice}

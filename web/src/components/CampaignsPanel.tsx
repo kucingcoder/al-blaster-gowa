@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { useServerTable } from '../hooks/useServerTable';
 import type { Campaign, Device } from '../types';
@@ -27,6 +27,9 @@ export function CampaignsPanel({
   notify,
 }: CampaignsPanelProps) {
   const captionId = useId();
+  const createDialogRef = useRef<HTMLDialogElement>(null);
+  const createTitleId = useId();
+  const [createModalOpen, setCreateModalOpen] = useState(false);
   const [name, setName] = useState('');
   const [rawRecipients, setRawRecipients] = useState(
     'phone,name\n15550101234,Alice\n15550105678,Bob',
@@ -50,6 +53,27 @@ export function CampaignsPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const filters = useMemo(() => ({ status: statusFilter }), [statusFilter]);
+
+  useEffect(() => {
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    if (createModalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!createModalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [createModalOpen]);
+
+  useEffect(() => {
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    const onClose = () => {
+      dialog.returnValue = '';
+      setCreateModalOpen(false);
+    };
+    dialog.addEventListener('close', onClose);
+    return () => dialog.removeEventListener('close', onClose);
+  }, []);
 
   const table = useServerTable<Campaign, typeof filters>({
     initialLimit: 10,
@@ -119,6 +143,10 @@ export function CampaignsPanel({
         `${res.enqueued} messages queued${res.rejected.length > 0 ? `, ${res.rejected.length} numbers rejected` : ''}.`,
       );
       setName('');
+      setNameInvalid(false);
+      setRecInvalid(false);
+      setTplInvalid(false);
+      createDialogRef.current?.close();
       table.refresh();
       onRefresh();
     } catch (err) {
@@ -267,213 +295,29 @@ export function CampaignsPanel({
 
   return (
     <div className="form-stack">
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">New Campaign</h2>
-            <p className="card-subtitle">
-              Supports {'{A|B}'} spintax and {'{{name}}'} variables.
-            </p>
-          </div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Campaigns</h1>
+          <p className="page-subtitle">
+            Bulk broadcast campaigns with spintax, variables, and scheduling.
+          </p>
         </div>
-
-        <form className="form-stack" onSubmit={handleSubmit} noValidate>
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="camp-name">
-                Campaign Name <span aria-hidden="true">*</span>
-              </label>
-              <input
-                id="camp-name"
-                name="campaign_name"
-                type="text"
-                required
-                placeholder="e.g., November Promo"
-                aria-invalid={nameInvalid ? 'true' : 'false'}
-                aria-describedby={nameInvalid ? 'camp-name-err' : undefined}
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (nameInvalid && e.target.value.trim()) setNameInvalid(false);
-                }}
-                onBlur={(e) => setNameInvalid(!e.target.validity.valid)}
-              />
-              <span id="camp-name-err" className="error-msg">
-                <span role="img" aria-label="Error">!</span> Campaign name is required.
-              </span>
-            </div>
-
-            <div className="field">
-              <label htmlFor="camp-csv">Import CSV / TXT File (optional)</label>
-              <span id="camp-csv-hint" className="hint">
-                Header format: <span className="mono">phone,name,code</span>
-              </span>
-              <input
-                id="camp-csv"
-                type="file"
-                accept=".csv,.txt,text/csv,text/plain"
-                aria-describedby="camp-csv-hint"
-                onChange={handleCsvUpload}
-              />
-            </div>
-          </div>
-
-          <div className="two-col-grid">
-            <div className="field">
-              <label htmlFor="camp-recipients">
-                Recipients ({parsedRecipients.length}) <span aria-hidden="true">*</span>
-              </label>
-              <span id="camp-rec-hint" className="hint">
-                One per line: phone number or CSV <span className="mono">phone,name,...</span>
-              </span>
-              <textarea
-                id="camp-recipients"
-                required
-                className="mono"
-                aria-invalid={recInvalid ? 'true' : 'false'}
-                aria-describedby={recInvalid ? 'camp-rec-hint camp-rec-err' : 'camp-rec-hint'}
-                value={rawRecipients}
-                onChange={(e) => {
-                  setRawRecipients(e.target.value);
-                  if (recInvalid && e.target.value.trim()) setRecInvalid(false);
-                }}
-                onBlur={(e) => setRecInvalid(!e.target.validity.valid)}
-              />
-              <span id="camp-rec-err" className="error-msg">
-                <span role="img" aria-label="Error">!</span> Enter at least one recipient number.
-              </span>
-            </div>
-
-            <div className="form-stack">
-              <div className="field">
-                <label htmlFor="camp-tpl">
-                  Message / Caption Template <span aria-hidden="true">*</span>
-                </label>
-                <textarea
-                  id="camp-tpl"
-                  required={mediaType === 'text'}
-                  aria-invalid={tplInvalid ? 'true' : 'false'}
-                  aria-describedby={tplInvalid ? 'camp-tpl-err' : undefined}
-                  value={templateText}
-                  onChange={(e) => {
-                    setTemplateText(e.target.value);
-                    if (tplInvalid && e.target.value.trim()) setTplInvalid(false);
-                  }}
-                  onBlur={(e) => setTplInvalid(mediaType === 'text' && !e.target.validity.valid)}
-                />
-                <span id="camp-tpl-err" className="error-msg">
-                  <span role="img" aria-label="Error">!</span> Text message template cannot be empty.
-                </span>
-              </div>
-
-              <div className="preview-box">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-                  <strong>Preview (Row 1)</strong>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setPreviewSeed((s) => s + 1)}
-                  >
-                    Shuffle
-                  </button>
-                </div>
-                <div>{preview}</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="camp-type">Message Type</label>
-              <select
-                id="camp-type"
-                value={mediaType}
-                onChange={(e) => setMediaType(e.target.value as 'text' | 'image' | 'file')}
-              >
-                <option value="text">Text</option>
-                <option value="image">Image (URL)</option>
-                <option value="file">File / Document (URL)</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="camp-priority">Priority</label>
-              <select
-                id="camp-priority"
-                value={priority}
-                onChange={(e) => setPriority(Number(e.target.value))}
-              >
-                <option value={0}>Normal (0)</option>
-                <option value={5}>High (5)</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="camp-dev">Sender Device</label>
-              <select
-                id="camp-dev"
-                value={deviceId}
-                onChange={(e) => setDeviceId(e.target.value)}
-              >
-                <option value="">System Default</option>
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="camp-sched">Schedule Start (optional)</label>
-              <input
-                id="camp-sched"
-                type="datetime-local"
-                value={scheduledLocal}
-                onChange={(e) => setScheduledLocal(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {mediaType !== 'text' ? (
-            <div className="field">
-              <label htmlFor="camp-media">
-                Media URL <span aria-hidden="true">*</span>
-              </label>
-              <input
-                id="camp-media"
-                type="url"
-                required
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                value={mediaUrl}
-                onChange={(e) => setMediaUrl(e.target.value)}
-              />
-            </div>
-          ) : null}
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-            <div className="checkbox-row">
-              <input
-                id="camp-failover"
-                type="checkbox"
-                checked={autoFailover}
-                onChange={(e) => setAutoFailover(e.target.checked)}
-              />
-              <label htmlFor="camp-failover">
-                Auto-failover to another healthy device if unavailable
-              </label>
-            </div>
-
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting
-                ? 'Creating...'
-                : `Start Campaign (${parsedRecipients.length} recipients)`}
-            </button>
-          </div>
-        </form>
-      </section>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <span className="status-pill coral">{table.total} Campaigns</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setNameInvalid(false);
+              setRecInvalid(false);
+              setTplInvalid(false);
+              setCreateModalOpen(true);
+            }}
+          >
+            + New Campaign
+          </button>
+        </div>
+      </div>
 
       <section className="card">
         <div className="card-header">
@@ -523,6 +367,237 @@ export function CampaignsPanel({
           }
         />
       </section>
+
+      <dialog
+        ref={createDialogRef}
+        className="dialog-wide"
+        aria-labelledby={createTitleId}
+        {...({ closedby: 'closerequest' } as Record<string, string>)}
+      >
+        <div className="dialog-header">
+          <div>
+            <h1 id={createTitleId}>New Campaign</h1>
+            <p className="hint" style={{ margin: '0.15rem 0 0' }}>
+              Supports {'{A|B}'} spintax and {'{{name}}'} variables.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Close dialog"
+            onClick={() => createDialogRef.current?.close()}
+          >
+            Close
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} noValidate>
+          <div className="dialog-body form-stack">
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="camp-name">
+                  Campaign Name <span aria-hidden="true">*</span>
+                </label>
+                <input
+                  id="camp-name"
+                  name="campaign_name"
+                  type="text"
+                  required
+                  autoFocus
+                  placeholder="e.g., November Promo"
+                  aria-invalid={nameInvalid ? 'true' : 'false'}
+                  aria-describedby={nameInvalid ? 'camp-name-err' : undefined}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (nameInvalid && e.target.value.trim()) setNameInvalid(false);
+                  }}
+                  onBlur={(e) => setNameInvalid(!e.target.validity.valid)}
+                />
+                <span id="camp-name-err" className="error-msg">
+                  <span role="img" aria-label="Error">!</span> Campaign name is required.
+                </span>
+              </div>
+
+              <div className="field">
+                <label htmlFor="camp-csv">Import CSV / TXT File (optional)</label>
+                <span id="camp-csv-hint" className="hint">
+                  Header format: <span className="mono">phone,name,code</span>
+                </span>
+                <input
+                  id="camp-csv"
+                  type="file"
+                  accept=".csv,.txt,text/csv,text/plain"
+                  aria-describedby="camp-csv-hint"
+                  onChange={handleCsvUpload}
+                />
+              </div>
+            </div>
+
+            <div className="two-col-grid">
+              <div className="field">
+                <label htmlFor="camp-recipients">
+                  Recipients ({parsedRecipients.length}) <span aria-hidden="true">*</span>
+                </label>
+                <span id="camp-rec-hint" className="hint">
+                  One per line: phone number or CSV <span className="mono">phone,name,...</span>
+                </span>
+                <textarea
+                  id="camp-recipients"
+                  required
+                  className="mono"
+                  aria-invalid={recInvalid ? 'true' : 'false'}
+                  aria-describedby={recInvalid ? 'camp-rec-hint camp-rec-err' : 'camp-rec-hint'}
+                  value={rawRecipients}
+                  onChange={(e) => {
+                    setRawRecipients(e.target.value);
+                    if (recInvalid && e.target.value.trim()) setRecInvalid(false);
+                  }}
+                  onBlur={(e) => setRecInvalid(!e.target.validity.valid)}
+                />
+                <span id="camp-rec-err" className="error-msg">
+                  <span role="img" aria-label="Error">!</span> Enter at least one recipient number.
+                </span>
+              </div>
+
+              <div className="form-stack">
+                <div className="field">
+                  <label htmlFor="camp-tpl">
+                    Message / Caption Template <span aria-hidden="true">*</span>
+                  </label>
+                  <textarea
+                    id="camp-tpl"
+                    required={mediaType === 'text'}
+                    aria-invalid={tplInvalid ? 'true' : 'false'}
+                    aria-describedby={tplInvalid ? 'camp-tpl-err' : undefined}
+                    value={templateText}
+                    onChange={(e) => {
+                      setTemplateText(e.target.value);
+                      if (tplInvalid && e.target.value.trim()) setTplInvalid(false);
+                    }}
+                    onBlur={(e) => setTplInvalid(mediaType === 'text' && !e.target.validity.valid)}
+                  />
+                  <span id="camp-tpl-err" className="error-msg">
+                    <span role="img" aria-label="Error">!</span> Text message template cannot be empty.
+                  </span>
+                </div>
+
+                <div className="preview-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                    <strong>Preview (Row 1)</strong>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setPreviewSeed((s) => s + 1)}
+                    >
+                      Shuffle
+                    </button>
+                  </div>
+                  <div>{preview}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="camp-type">Message Type</label>
+                <select
+                  id="camp-type"
+                  value={mediaType}
+                  onChange={(e) => setMediaType(e.target.value as 'text' | 'image' | 'file')}
+                >
+                  <option value="text">Text</option>
+                  <option value="image">Image (URL)</option>
+                  <option value="file">File / Document (URL)</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="camp-priority">Priority</label>
+                <select
+                  id="camp-priority"
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
+                >
+                  <option value={0}>Normal (0)</option>
+                  <option value={5}>High (5)</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="camp-dev">Sender Device</label>
+                <select
+                  id="camp-dev"
+                  value={deviceId}
+                  onChange={(e) => setDeviceId(e.target.value)}
+                >
+                  <option value="">System Default</option>
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label || d.id}{d.phone_number ? ` · ${d.phone_number}` : ''} ({d.gowa_state})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="camp-sched">Schedule Start (optional)</label>
+                <input
+                  id="camp-sched"
+                  type="datetime-local"
+                  value={scheduledLocal}
+                  onChange={(e) => setScheduledLocal(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {mediaType !== 'text' ? (
+              <div className="field">
+                <label htmlFor="camp-media">
+                  Media URL <span aria-hidden="true">*</span>
+                </label>
+                <input
+                  id="camp-media"
+                  type="url"
+                  required
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={mediaUrl}
+                  onChange={(e) => setMediaUrl(e.target.value)}
+                />
+              </div>
+            ) : null}
+
+            <div className="checkbox-row">
+              <input
+                id="camp-failover"
+                type="checkbox"
+                checked={autoFailover}
+                onChange={(e) => setAutoFailover(e.target.checked)}
+              />
+              <label htmlFor="camp-failover">
+                Auto-failover to another healthy device if unavailable
+              </label>
+            </div>
+          </div>
+
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => createDialogRef.current?.close()}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting
+                ? 'Creating...'
+                : `Start Campaign (${parsedRecipients.length} recipients)`}
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }

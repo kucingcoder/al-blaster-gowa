@@ -5,6 +5,7 @@ interface ConfirmDialogProps {
   title: string;
   description: string;
   confirmLabel?: string;
+  tone?: 'danger' | 'warn';
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -14,6 +15,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = 'Yes, Continue',
+  tone = 'danger',
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -60,7 +62,11 @@ export function ConfirmDialog({
         <button type="submit" value="cancel" className="btn" autoFocus>
           Cancel
         </button>
-        <button type="submit" value="confirm" className="btn btn-danger">
+        <button
+          type="submit"
+          value="confirm"
+          className={`btn ${tone === 'warn' ? 'btn-warn' : 'btn-danger'}`}
+        >
           {confirmLabel}
         </button>
       </form>
