@@ -116,11 +116,12 @@ jobs:
             printf '' | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import "$KEY_TMP"
           fi
 
-          mkdir -p dist/pages
+          mkdir -p dist/pages dist/pages/screenshots
           bash packaging/apt/build-apt-repo.sh --deb-dir dist --out-dir dist/pages/apt
           cp install.sh dist/pages/install.sh
           cp packaging/apt/index.html dist/pages/index.html
           cp web/public/logo-128.webp web/public/logo-128.png web/public/favicon.ico web/public/favicon-32.png web/public/illu-gateway.webp dist/pages/
+          cp docs/screenshots/*.png dist/pages/screenshots/
           touch dist/pages/.nojekyll
 
       - name: Upload GitHub Pages artifact
