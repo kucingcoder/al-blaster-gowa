@@ -642,3 +642,14 @@ pub struct UpdateApiKeyRequest {
     pub allowed_device_ids: Option<Vec<String>>,
     pub enabled: Option<bool>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub update_command: String,
+    pub checked_at: String,
+    pub check_error: Option<String>,
+}

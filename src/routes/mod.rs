@@ -120,6 +120,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/campaigns/{id}/resume", post(api::resume_campaign))
         .route("/campaigns/{id}/cancel", post(api::cancel_campaign))
         .route("/logs", get(api::list_logs))
+        .route("/system/update", get(api::check_system_update))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let public_api = Router::new()

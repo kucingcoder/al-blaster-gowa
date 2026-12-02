@@ -3,7 +3,7 @@ use crate::anti_ban::{
     render_message,
 };
 use crate::db;
-use crate::models::{Device, LiveEvent, Message, Settings, WorkerSnapshot};
+use crate::models::{Device, LiveEvent, Message, Settings, UpdateStatus, WorkerSnapshot};
 use crate::wa_gateway::{WaGateway, WaSendError};
 use chrono::{DateTime, Duration, Utc};
 use rand::Rng;
@@ -15,6 +15,12 @@ use std::sync::Arc;
 use tokio::sync::{Notify, RwLock, broadcast, watch};
 use tracing::{error, info, warn};
 
+#[derive(Clone, Debug)]
+pub struct CachedUpdateCheck {
+    pub status: UpdateStatus,
+    pub fetched_at: std::time::Instant,
+}
+
 /// Shared runtime coordination state between HTTP handlers and the background queue dispatcher.
 #[derive(Clone)]
 pub struct AppState {
@@ -24,6 +30,7 @@ pub struct AppState {
     pub events_tx: broadcast::Sender<LiveEvent>,
     pub worker_snapshot: Arc<RwLock<WorkerSnapshot>>,
     pub shutdown_tx: watch::Sender<bool>,
+    pub update_cache: Arc<RwLock<Option<CachedUpdateCheck>>>,
 }
 
 impl AppState {
@@ -49,6 +56,7 @@ impl AppState {
             events_tx,
             worker_snapshot,
             shutdown_tx,
+            update_cache: Arc::new(RwLock::new(None)),
         }
     }
 

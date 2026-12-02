@@ -22,6 +22,7 @@ import type {
   UpdateApiKeyPayload,
   UpdateDevicePayload,
   UpdateSettingsPayload,
+  UpdateStatus,
 } from './types';
 
 export class ApiError extends Error {
@@ -87,6 +88,9 @@ export const api = {
 
   getSetup: () =>
     request<{ setup_completed: boolean; defaults: SettingsPublic }>('/setup'),
+
+  checkUpdate: (force = false) =>
+    request<UpdateStatus>(`/system/update${force ? '?force=true' : ''}`),
 
   completeSetup: (payload: CompleteSetupPayload) =>
     request<CompleteSetupResponse>('/setup/complete', {

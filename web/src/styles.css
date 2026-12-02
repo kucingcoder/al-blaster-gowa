@@ -778,6 +778,18 @@ body {
   border-radius: 999px;
 }
 
+.btn-update {
+  background: var(--sunset-soft);
+  border-color: var(--sunset-orange);
+  color: var(--sunset-text);
+  font-weight: 650;
+}
+
+.btn-update:hover:not(:disabled) {
+  background: var(--sunset-soft);
+  filter: brightness(0.96);
+}
+
 .btn:focus-visible,
 .nav-tab:focus-visible,
 input:focus-visible,

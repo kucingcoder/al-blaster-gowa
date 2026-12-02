@@ -13,6 +13,7 @@ import { QuickSendModal } from './components/QuickSendModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { ToastRegion } from './components/ToastRegion';
+import { UpdateModal } from './components/UpdateModal';
 import type {
   ApiKeyItem,
   DashboardStats,
@@ -21,6 +22,7 @@ import type {
   PairingSnapshot,
   SettingsPublic,
   ToastItem,
+  UpdateStatus,
 } from './types';
 
 type TabKey =
@@ -74,6 +76,9 @@ export function App() {
   const [topSearchDraft, setTopSearchDraft] = useState('');
 
   const [quickSendOpen, setQuickSendOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateStatus | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [pairings, setPairings] = useState<Record<string, PairingSnapshot>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -180,6 +185,27 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  const runUpdateCheck = useCallback(async (force = false) => {
+    setCheckingUpdate(true);
+    try {
+      const res = await api.checkUpdate(force);
+      setUpdateInfo(res);
+    } catch {
+      // Ignore background update check failures silently
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (bootLoading || !setupCompleted || authNeeded) return;
+    void runUpdateCheck(false);
+    const timer = window.setInterval(() => {
+      void runUpdateCheck(false);
+    }, 6 * 3600 * 1000);
+    return () => window.clearInterval(timer);
+  }, [bootLoading, setupCompleted, authNeeded, runUpdateCheck]);
 
   useEffect(() => {
     if (bootLoading || !setupCompleted || authNeeded) return;
@@ -533,6 +559,17 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer">
+          {updateInfo ? (
+            <button
+              type="button"
+              className={`btn btn-sm ${updateInfo.update_available ? 'btn-update' : ''}`}
+              style={{ justifyContent: 'space-between' }}
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              <span className="mono">v{updateInfo.current_version}</span>
+              <span>{updateInfo.update_available ? `Update v${updateInfo.latest_version}` : 'Updates'}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm"
@@ -596,6 +633,17 @@ export function App() {
           </div>
 
           <div className="topbar-actions">
+            {updateInfo?.update_available ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-update"
+                title={`Version v${updateInfo.latest_version} is available — click for update instructions`}
+                onClick={() => setUpdateModalOpen(true)}
+              >
+                <span className="dot" aria-hidden="true" />
+                Update v{updateInfo.latest_version}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-primary"
@@ -708,6 +756,15 @@ export function App() {
         devices={devices}
         onClose={() => setQuickSendOpen(false)}
         onQueued={() => void refreshAll()}
+        notify={notify}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        status={updateInfo}
+        checking={checkingUpdate}
+        onCheckAgain={() => void runUpdateCheck(true)}
+        onClose={() => setUpdateModalOpen(false)}
         notify={notify}
       />
 

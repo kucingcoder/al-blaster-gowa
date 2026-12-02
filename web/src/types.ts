@@ -324,3 +324,13 @@ export interface ToastItem {
   title: string;
   message?: string;
 }
+
+export interface UpdateStatus {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  update_command: string;
+  checked_at: string;
+  check_error: string | null;
+}

@@ -9,12 +9,12 @@ use crate::models::{
     DashboardStats, Device, DevicePublic, EnqueueMessageRequest, LiveEvent, LogFilterQuery,
     LoginRequest, Message, MessageFilterQuery, PaginatedList, PairCodeRequest, PairingSnapshot,
     QueueCounts, Settings, SettingsPublic, UpdateApiKeyRequest, UpdateDeviceRequest,
-    UpdateSettingsRequest,
+    UpdateSettingsRequest, UpdateStatus,
 };
 use crate::routes::{
     AuthContext, AuthRole, has_valid_web_session, require_full_access, require_web_admin,
 };
-use crate::worker::{AppState, sync_devices_runtime};
+use crate::worker::{AppState, CachedUpdateCheck, sync_devices_runtime};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -23,7 +23,7 @@ use axum::{
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::stream::Stream;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
 use std::collections::HashMap;
@@ -2654,4 +2654,215 @@ async fn resolve_requested_device_id(
         return Ok(Some(dev.id.clone()));
     }
     Ok(Some(trimmed))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCheckQuery {
+    pub force: Option<bool>,
+}
+
+const UPDATE_CMD: &str = "sudo apt-get update && sudo apt-get install --only-upgrade al-blaster";
+
+pub async fn check_system_update(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(q): Query<UpdateCheckQuery>,
+) -> AppResult<Json<UpdateStatus>> {
+    require_web_admin(&auth)?;
+
+    let force = q.force.unwrap_or(false);
+    if !force {
+        let guard = state.update_cache.read().await;
+        if let Some(ref cached) = *guard {
+            let ttl_secs = if cached.status.check_error.is_none() {
+                3600
+            } else {
+                300
+            };
+            if cached.fetched_at.elapsed() < std::time::Duration::from_secs(ttl_secs) {
+                return Ok(Json(cached.status.clone()));
+            }
+        }
+    }
+
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let checked_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let (latest_opt, check_error) = fetch_latest_published_version(&current).await;
+
+    let latest_version = latest_opt.unwrap_or_else(|| current.clone());
+    let update_available = is_newer_version(&latest_version, &current);
+    let release_url = if update_available || latest_version != current {
+        format!(
+            "https://github.com/kucingcoder/al-blaster-gowa/releases/tag/v{}",
+            latest_version.trim_start_matches(['v', 'V'])
+        )
+    } else {
+        "https://github.com/kucingcoder/al-blaster-gowa/releases/latest".to_string()
+    };
+
+    let status = UpdateStatus {
+        current_version: current,
+        latest_version,
+        update_available,
+        release_url,
+        update_command: UPDATE_CMD.to_string(),
+        checked_at,
+        check_error,
+    };
+
+    {
+        let mut guard = state.update_cache.write().await;
+        *guard = Some(CachedUpdateCheck {
+            status: status.clone(),
+            fetched_at: std::time::Instant::now(),
+        });
+    }
+
+    Ok(Json(status))
+}
+
+async fn fetch_latest_published_version(current_version: &str) -> (Option<String>, Option<String>) {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .user_agent(format!("al-blaster/{current_version}"))
+        .build()
+    else {
+        return (None, Some("Failed to build HTTP client".to_string()));
+    };
+
+    let arch_dir = if std::env::consts::ARCH == "aarch64" {
+        "binary-arm64"
+    } else {
+        "binary-amd64"
+    };
+    let apt_url = format!(
+        "https://kucingcoder.github.io/al-blaster-gowa/apt/dists/stable/main/{arch_dir}/Packages"
+    );
+
+    let mut errors: Vec<String> = Vec::new();
+    match client.get(&apt_url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(body) = resp.text().await
+                && let Some(ver) = parse_apt_packages_latest_version(&body)
+            {
+                return (Some(ver), None);
+            }
+            errors.push("APT index did not list an al-blaster version".to_string());
+        }
+        Ok(resp) => errors.push(format!("APT index HTTP {}", resp.status())),
+        Err(err) => errors.push(format!("APT check failed: {err}")),
+    }
+
+    let gh_url = "https://api.github.com/repos/kucingcoder/al-blaster-gowa/releases/latest";
+    match client
+        .get(gh_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(json) = resp.json::<Value>().await
+                && let Some(tag) = json.get("tag_name").and_then(Value::as_str)
+            {
+                let clean = normalize_version_str(tag);
+                if !clean.is_empty() {
+                    return (Some(clean), None);
+                }
+            }
+            errors.push("GitHub release metadata missing tag_name".to_string());
+        }
+        Ok(resp) => errors.push(format!("GitHub API HTTP {}", resp.status())),
+        Err(err) => errors.push(format!("GitHub check failed: {err}")),
+    }
+
+    (None, Some(errors.join("; ")))
+}
+
+fn normalize_version_str(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let without_debian_rev = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+    without_debian_rev.trim().to_string()
+}
+
+fn parse_version_parts(raw: &str) -> Vec<u64> {
+    normalize_version_str(raw)
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa = parse_version_parts(a);
+    let pb = parse_version_parts(b);
+    let len = pa.len().max(pb.len());
+    for i in 0..len {
+        let va = *pa.get(i).unwrap_or(&0);
+        let vb = *pb.get(i).unwrap_or(&0);
+        match va.cmp(&vb) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    compare_versions(latest, current) == std::cmp::Ordering::Greater
+}
+
+pub fn parse_apt_packages_latest_version(packages_txt: &str) -> Option<String> {
+    let mut best: Option<String> = None;
+    for stanza in packages_txt.split("\n\n") {
+        let mut pkg_name = None;
+        let mut version = None;
+        for line in stanza.lines() {
+            if let Some(val) = line.strip_prefix("Package:") {
+                pkg_name = Some(val.trim());
+            } else if let Some(val) = line.strip_prefix("Version:") {
+                version = Some(normalize_version_str(val));
+            }
+        }
+        if pkg_name == Some("al-blaster")
+            && let Some(ver) = version
+            && !ver.is_empty()
+        {
+            if best
+                .as_deref()
+                .is_none_or(|cur| is_newer_version(&ver, cur))
+            {
+                best = Some(ver);
+            }
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn parses_apt_packages_and_compares_semver() {
+        let sample = "\
+Package: al-blaster
+Version: 1.26.11
+Architecture: amd64
+
+Package: other-pkg
+Version: 9.9.9
+
+Package: al-blaster
+Version: 1.26.13
+Architecture: amd64
+";
+        assert_eq!(
+            parse_apt_packages_latest_version(sample),
+            Some("1.26.13".to_string())
+        );
+        assert!(is_newer_version("v1.26.13", "1.26.12"));
+        assert!(is_newer_version("1.27.0", "1.26.12"));
+        assert!(!is_newer_version("1.26.12", "1.26.12"));
+        assert!(!is_newer_version("1.26.11", "1.26.12"));
+    }
 }
