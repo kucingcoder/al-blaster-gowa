@@ -2662,6 +2662,12 @@ pub struct UpdateCheckQuery {
 }
 
 const UPDATE_CMD: &str = "sudo apt-get update && sudo apt-get install --only-upgrade al-blaster";
+const DOCKER_UPDATE_CMD: &str = "docker compose pull && docker compose up -d";
+
+fn is_running_in_docker() -> bool {
+    std::env::var("RUNNING_IN_DOCKER").as_deref() == Ok("1")
+        || std::path::Path::new("/.dockerenv").exists()
+}
 
 pub async fn check_system_update(
     State(state): State<AppState>,
@@ -2705,7 +2711,11 @@ pub async fn check_system_update(
         latest_version,
         update_available,
         release_url,
-        update_command: UPDATE_CMD.to_string(),
+        update_command: if is_running_in_docker() {
+            DOCKER_UPDATE_CMD.to_string()
+        } else {
+            UPDATE_CMD.to_string()
+        },
         checked_at,
         check_error,
     };

@@ -73,6 +73,7 @@ export function UpdateModal({
   }, [onClose]);
 
   const cmd = status?.update_command || DEFAULT_UPDATE_CMD;
+  const isDocker = cmd.startsWith('docker ');
 
   const copyCommand = async () => {
     try {
@@ -132,10 +133,18 @@ export function UpdateModal({
         )}
 
         <div className="form-stack" style={{ gap: '0.55rem' }}>
-          <strong style={{ fontSize: '0.9rem' }}>How to update on your Ubuntu / Debian server</strong>
+          <strong style={{ fontSize: '0.9rem' }}>
+            {isDocker
+              ? 'How to update your Docker container'
+              : 'How to update on your Ubuntu / Debian server'}
+          </strong>
           <ol className="form-stack" style={{ margin: 0, paddingInlineStart: '1.25rem', gap: '0.45rem', fontSize: '0.88rem' }}>
-            <li>Open your server terminal (via SSH or console).</li>
-            <li>Run the command below to update only <span className="mono">al-blaster</span>:</li>
+            <li>
+              {isDocker
+                ? 'Open a terminal in your Docker Compose directory.'
+                : 'Open your server terminal (via SSH or console).'}
+            </li>
+            <li>Run the command below to update <span className="mono">al-blaster</span>:</li>
           </ol>
 
           <div className="code-block-wrap">
@@ -152,7 +161,11 @@ export function UpdateModal({
           </div>
 
           <ol start={3} className="form-stack" style={{ margin: 0, paddingInlineStart: '1.25rem', gap: '0.35rem', fontSize: '0.88rem' }}>
-            <li>Wait ~10 seconds for the service to restart, then reload this browser tab.</li>
+            <li>
+              {isDocker
+                ? 'Wait for the container to recreate, then reload this browser tab.'
+                : 'Wait ~10 seconds for the service to restart, then reload this browser tab.'}
+            </li>
           </ol>
         </div>
 

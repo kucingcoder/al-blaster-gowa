@@ -699,12 +699,13 @@
           </span>
           <span>
             <span class="brand-name">al-blaster</span>
-            <span class="brand-tag">User Guide &amp; APT Portal</span>
+            <span class="brand-tag">User Guide &amp; Downloads</span>
           </span>
         </a>
 
         <nav class="topbar-links" aria-label="Primary actions">
-          <a class="pill primary" href="#install">Quick Install</a>
+          <a class="pill primary" href="#install">Ubuntu / Debian</a>
+          <a class="pill" href="#docker">Docker</a>
           <a class="pill hide-sm" href="#faq">FAQ</a>
           <a class="pill hide-sm" href="https://github.com/kucingcoder/al-blaster-gowa/releases">Releases</a>
           <a class="pill" href="https://github.com/kucingcoder/al-blaster-gowa">GitHub</a>
@@ -718,13 +719,14 @@
           <span class="hero-badge">Self-Hosted WhatsApp Gateway &amp; Broadcaster</span>
           <h1 id="hero-title">Send WhatsApp broadcasts safely from your own browser dashboard.</h1>
           <p class="hero-desc">
-            Designed for everyday operators and businesses — install in one command on Ubuntu or Debian, link
-            your WhatsApp numbers by scanning a QR code, and manage campaigns with built-in anti-ban pacing. No
-            coding or manual config files required.
+            Designed for everyday operators and businesses — install in one command on Ubuntu/Debian or run the
+            lightweight Alpine Docker container, link your WhatsApp numbers via QR code, and manage campaigns with
+            built-in anti-ban pacing and automatic update alerts. No coding required.
           </p>
           <div class="hero-actions">
             <a class="pill primary" href="#install">Install on Ubuntu / Debian</a>
-            <a class="pill" href="#first-setup">Read Setup Guide</a>
+            <a class="pill" href="#docker">Run with Docker</a>
+            <a class="pill" href="#first-setup">Setup Guide</a>
           </div>
         </div>
 
@@ -744,13 +746,14 @@
       <div class="docs-layout">
         <nav class="toc-nav" aria-label="Documentation sections">
           <p class="toc-heading">User Guide</p>
-          <a href="#install">1. Install on Server</a>
-          <a href="#first-setup">2. First-Time Setup</a>
-          <a href="#connect-whatsapp">3. Link WhatsApp</a>
-          <a href="#send-messages">4. Send &amp; Broadcast</a>
-          <a href="#keep-safe">5. Anti-Ban &amp; Safety</a>
-          <a href="#update-manage">6. Update &amp; Service</a>
-          <a href="#faq">7. FAQ &amp; Help</a>
+          <a href="#install">1. Ubuntu / Debian</a>
+          <a href="#docker">2. Run with Docker</a>
+          <a href="#first-setup">3. First-Time Setup</a>
+          <a href="#connect-whatsapp">4. Link WhatsApp</a>
+          <a href="#send-messages">5. Send &amp; Broadcast</a>
+          <a href="#keep-safe">6. Anti-Ban &amp; Safety</a>
+          <a href="#update-manage">7. Updates &amp; Service</a>
+          <a href="#faq">8. FAQ &amp; Help</a>
         </nav>
 
         <main class="docs-main">
@@ -791,9 +794,71 @@
             </div>
           </section>
 
-          <section id="first-setup" class="doc-card" tabindex="-1">
+          <section id="docker" class="doc-card" tabindex="-1">
             <div class="sec-head">
               <span class="step-num" aria-hidden="true">2</span>
+              <h2>Run with Docker (Alpine Linux)</h2>
+            </div>
+
+            <p>
+              Prefer containers? Run the tiny Alpine Linux image (supports <strong>amd64</strong> and
+              <strong>arm64</strong>, well under 100 MB) in one command:
+            </p>
+
+            <div class="code-card">
+              <div class="code-bar">
+                <span>Docker Run</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="docker run -d --name al-blaster --restart unless-stopped -p 16969:16969 -v al_blaster_data:/data ghcr.io/kucingcoder/al-blaster:latest"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre><code>docker run -d --name al-blaster --restart unless-stopped \
+  -p 16969:16969 \
+  -v al_blaster_data:/data \
+  ghcr.io/kucingcoder/al-blaster:latest</code></pre>
+            </div>
+
+            <div class="code-card">
+              <div class="code-bar">
+                <span>docker-compose.yml (Optional)</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="services:&#10;  al-blaster:&#10;    image: ghcr.io/kucingcoder/al-blaster:latest&#10;    container_name: al-blaster&#10;    restart: unless-stopped&#10;    ports:&#10;      - &quot;16969:16969&quot;&#10;    environment:&#10;      TZ: Asia/Jakarta&#10;    volumes:&#10;      - al_blaster_data:/data&#10;&#10;volumes:&#10;  al_blaster_data:"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre><code>services:
+  al-blaster:
+    image: ghcr.io/kucingcoder/al-blaster:latest
+    container_name: al-blaster
+    restart: unless-stopped
+    ports:
+      - "16969:16969"
+    environment:
+      TZ: Asia/Jakarta
+    volumes:
+      - al_blaster_data:/data
+
+volumes:
+  al_blaster_data:</code></pre>
+            </div>
+
+            <div class="callout">
+              <strong>Your data stays safe:</strong> Mounting <code>/data</code> stores your SQLite database, settings,
+              and linked WhatsApp sessions outside the container so restarts and image upgrades never log you out.
+              Then open <code>http://&lt;YOUR-SERVER-IP&gt;:16969</code> in your browser.
+            </div>
+          </section>
+
+          <section id="first-setup" class="doc-card" tabindex="-1">
+            <div class="sec-head">
+              <span class="step-num" aria-hidden="true">3</span>
               <h2>Complete the 2-Step Setup Wizard</h2>
             </div>
 
@@ -830,7 +895,7 @@
 
           <section id="connect-whatsapp" class="doc-card" tabindex="-1">
             <div class="sec-head">
-              <span class="step-num" aria-hidden="true">3</span>
+              <span class="step-num" aria-hidden="true">4</span>
               <h2>Link Your WhatsApp Number</h2>
             </div>
 
@@ -871,7 +936,7 @@
 
           <section id="send-messages" class="doc-card" tabindex="-1">
             <div class="sec-head">
-              <span class="step-num" aria-hidden="true">4</span>
+              <span class="step-num" aria-hidden="true">5</span>
               <h2>Send Messages &amp; Run Broadcast Campaigns</h2>
             </div>
 
@@ -899,7 +964,8 @@
               </li>
               <li>
                 <strong>Monitor Live Progress:</strong> Watch daily totals on <strong>Overview</strong>, pause/resume or
-                retry items under <strong>Queue</strong>, and review the last 7 days of events in <strong>Activity Logs</strong>.
+                retry items under <strong>Queue</strong>, and review events (with clear <code>dd/mm/yyyy</code> timestamps)
+                in <strong>Activity Logs</strong>. Activity logs automatically keep only the last 7 days to save disk space.
               </li>
             </ul>
 
@@ -933,7 +999,7 @@
 
           <section id="keep-safe" class="doc-card" tabindex="-1">
             <div class="sec-head">
-              <span class="step-num" aria-hidden="true">5</span>
+              <span class="step-num" aria-hidden="true">6</span>
               <h2>Anti-Ban Settings &amp; Best Practices</h2>
             </div>
 
@@ -978,18 +1044,19 @@
 
           <section id="update-manage" class="doc-card" tabindex="-1">
             <div class="sec-head">
-              <span class="step-num" aria-hidden="true">6</span>
-              <h2>Updating &amp; Everyday Maintenance</h2>
+              <span class="step-num" aria-hidden="true">7</span>
+              <h2>Updates &amp; Everyday Maintenance</h2>
             </div>
 
             <p>
-              Whenever a new version is released, run this command to update <strong>only</strong> <code>al-blaster</code>
-              (your settings, password, and linked WhatsApp sessions are kept intact):
+              The Web Dashboard automatically checks for new versions and shows an <strong>Update</strong> badge in the
+              top bar (and version button in the bottom-left sidebar). Click it anytime to view and copy the exact
+              upgrade command for your server:
             </p>
 
             <div class="code-card">
               <div class="code-bar">
-                <span>Safe Package Update</span>
+                <span>Ubuntu / Debian (APT) — Updates only al-blaster</span>
                 <button
                   type="button"
                   class="copy-btn"
@@ -1001,10 +1068,24 @@
               <pre><code>sudo apt-get update &amp;&amp; sudo apt-get install --only-upgrade al-blaster</code></pre>
             </div>
 
+            <div class="code-card">
+              <div class="code-bar">
+                <span>Docker Compose Update</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="docker compose pull && docker compose up -d"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre><code>docker compose pull &amp;&amp; docker compose up -d</code></pre>
+            </div>
+
             <div class="info-grid">
               <div class="code-card">
                 <div class="code-bar">
-                  <span>Check if service is running</span>
+                  <span>Check Ubuntu / Debian service</span>
                   <button type="button" class="copy-btn" data-copy="sudo systemctl status al-blaster">Copy</button>
                 </div>
                 <pre><code>sudo systemctl status al-blaster</code></pre>
@@ -1012,7 +1093,7 @@
 
               <div class="code-card">
                 <div class="code-bar">
-                  <span>Restart service</span>
+                  <span>Restart Ubuntu / Debian service</span>
                   <button type="button" class="copy-btn" data-copy="sudo systemctl restart al-blaster">Copy</button>
                 </div>
                 <pre><code>sudo systemctl restart al-blaster</code></pre>
@@ -1022,7 +1103,7 @@
 
           <section id="faq" class="doc-card" tabindex="-1">
             <div class="sec-head">
-              <span class="step-num" aria-hidden="true">7</span>
+              <span class="step-num" aria-hidden="true">8</span>
               <h2>Frequently Asked Questions</h2>
             </div>
 
@@ -1062,11 +1143,13 @@
               </details>
 
               <details>
-                <summary>Will updating via APT erase my linked WhatsApp accounts or settings?</summary>
+                <summary>Will updating via APT or Docker erase my linked WhatsApp accounts or settings?</summary>
                 <div class="faq-body">
                   <p>
-                    No. Your database (<code>/etc/al-blaster/al-blaster.db</code>), configuration, and linked WhatsApp
-                    sessions (<code>/etc/al-blaster/sessions/</code>) are preserved across package upgrades.
+                    No. On Ubuntu/Debian, your database (<code>/etc/al-blaster/al-blaster.db</code>) and linked WhatsApp
+                    sessions (<code>/etc/al-blaster/sessions/</code>) are preserved across upgrades. On Docker, keeping
+                    <code>/data</code> mounted to a persistent volume (<code>-v al_blaster_data:/data</code>) preserves
+                    everything across container recreations.
                   </p>
                 </div>
               </details>

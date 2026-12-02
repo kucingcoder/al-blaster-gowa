@@ -35,6 +35,27 @@ curl -fsSL https://kucingcoder.github.io/al-blaster-gowa/install.sh | sudo sh
 
 This automatically registers the signed APT repository, installs `al-blaster`, and starts it as a `systemd` background service.
 
+### Alternative: Run with Docker (Alpine Linux)
+
+Compact multi-arch Alpine images (`linux/amd64` & `linux/arm64`, built from stripped static `musl` binaries on `alpine:3.21`) are published to GitHub Container Registry on every release:
+
+```bash
+docker run -d \
+  --name al-blaster \
+  --restart unless-stopped \
+  -p 16969:16969 \
+  -v al_blaster_data:/data \
+  ghcr.io/kucingcoder/al-blaster:latest
+```
+
+Or using [docker-compose.yml](docker-compose.yml):
+
+```bash
+docker compose up -d
+```
+
+All database files and WhatsApp sessions are persisted in `/data` inside the container.
+
 ### 2. Initial Setup via Browser
 
 1. Open your browser and visit `http://<SERVER-IP>:16969` (or `http://localhost:16969` locally).
@@ -48,19 +69,25 @@ This automatically registers the signed APT repository, installs `al-blaster`, a
 
 ## How to Update
 
-Run this command in your terminal to update only `al-blaster`:
+The Web Dashboard automatically checks for new releases and displays a clickable **Update** indicator in the top bar (and sidebar version footer) with the exact command for your environment:
 
-```bash
-sudo apt-get update && sudo apt-get install --only-upgrade al-blaster
-```
+- **Ubuntu / Debian (APT):** updates only the `al-blaster` package without touching other system packages:
+  ```bash
+  sudo apt-get update && sudo apt-get install --only-upgrade al-blaster
+  ```
+- **Docker Compose:**
+  ```bash
+  docker compose pull && docker compose up -d
+  ```
 
 ---
 
 ## Key Features
 
-- **Native Multi-Device WhatsApp (Multi-Account):** Connect multiple WhatsApp numbers simultaneously using **QR Code** or **8-character Pairing Code** — zero Node.js or external third-party gateway processes required.
-- **Privacy-First Zero-Retention Architecture:** Explicitly disables chat history synchronization and deletes outbound queue records immediately after processing so no message bodies or conversations are stored on disk.
-- **100% Managed via Web Dashboard:** Full browser-based control with a First-Time Setup Wizard and strict separation between Dashboard login (Admin Password) and REST API integration (scoped or master API Keys).
+- **Native Multi-Device WhatsApp (Multi-Account):** Connect multiple WhatsApp numbers simultaneously using **QR Code** (auto-rotates during pairing) or **8-character Pairing Code** — zero Node.js or external third-party gateway processes required.
+- **Privacy-First Zero-Retention & Auto-Pruning:** Explicitly disables chat history synchronization, deletes finished outbound queue records automatically, and retains only the **last 7 days of Activity Logs** (older entries are automatically purged to keep storage compact).
+- **Clean, Modal-First Web Dashboard:** Guided 2-step Setup Wizard, clean modal dialogs for Devices, Campaigns, API Keys, and confirmation prompts, categorized Settings layout, `dd/mm/yyyy` timestamp formatting, and built-in automatic update notifications.
+- **Deploy Anywhere (Ubuntu/Debian APT or Tiny Alpine Docker):** Install in one command as a native `systemd` service via APT, or run the multi-arch `alpine:3.21` Docker container (`amd64` & `arm64`, well under 100 MB).
 - **Smart Anti-Ban Engine:**
   - **Human-Like Randomized Delays:** Uses triangular random jitter plus message-length variance to avoid bot-like timing patterns.
   - **Automatic Batch Cooldowns:** Automatically pauses for a randomized cooldown period after sending a configured batch size.
@@ -156,7 +183,10 @@ During `.deb` upgrades:
 3. Save the exported key in *Settings -> Secrets and variables -> Actions*:
    - `APT_GPG_PRIVATE_KEY`: base64-encoded (or ASCII-armored) private key from step 2.
    - `APT_GPG_PASSPHRASE` *(optional)*: passphrase if the GPG key is passphrase-protected.
-4. Push a version tag matching `Cargo.toml` (e.g., `git tag v1.0.0 && git push origin v1.0.0`) or manually trigger **Release & Publish APT Repository** from **Actions -> Run workflow** to publish both the GitHub Release and APT repository.
+4. Push a version tag matching `Cargo.toml` (e.g., `git tag -a v1.26.13 -m "Release v1.26.13" && git push origin v1.26.13`) or manually trigger **Release & Publish APT Repository** from **Actions -> Run workflow** to publish:
+   - The GitHub Release (`.deb`, static binaries, `SHA256SUMS`, `al-blaster.gpg`, `install.sh`)
+   - The signed APT Repository & end-user documentation on GitHub Pages
+   - Multi-arch Alpine Docker images (`linux/amd64` & `linux/arm64`) on `ghcr.io/<owner>/al-blaster` (after the first push, set the GHCR package visibility to **Public** under GitHub Packages settings).
 
 ### REST API Endpoints Summary
 
@@ -178,3 +208,5 @@ During `.deb` upgrades:
 | `GET` | `/api/devices/{id}/pairing` | Fetch latest pairing status & QR SVG |
 | `POST` | `/api/devices/{id}/connect` / `disconnect` / `logout` | Control device WhatsApp connection & session logout |
 | `GET` / `PUT` | `/api/settings` | Read & update gateway configuration and anti-ban rules |
+| `GET` | `/api/logs` | Paginated activity logs (automatically pruned to the last 7 days) |
+| `GET` | `/api/system/update` | Check if a newer release is available and return the platform update command |

@@ -1,0 +1,29 @@
+# Lightweight Alpine multi-arch runtime image built directly from precompiled musl binaries.
+FROM alpine:3.21
+
+ARG TARGETARCH
+RUN apk add --no-cache ca-certificates tzdata \
+    && addgroup -S alblaster \
+    && adduser -S -G alblaster alblaster \
+    && mkdir -p /data/sessions \
+    && chown -R alblaster:alblaster /data
+
+COPY dist/al-blaster-linux-${TARGETARCH} /usr/local/bin/al-blaster
+RUN chmod +x /usr/local/bin/al-blaster
+
+ENV HOST=0.0.0.0 \
+    PORT=16969 \
+    DATABASE_URL=sqlite:///data/al-blaster.db?mode=rwc \
+    SESSIONS_DIR=/data/sessions \
+    RUNNING_IN_DOCKER=1
+
+WORKDIR /data
+VOLUME ["/data"]
+EXPOSE 16969
+
+USER alblaster
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:16969/api/health >/dev/null || exit 1
+
+CMD ["al-blaster"]

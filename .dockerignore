@@ -1,0 +1,12 @@
+.git
+.github
+target
+dist
+sessions
+*.db
+*.db-shm
+*.db-wal
+.env
+docs
+web/node_modules
+web/dist

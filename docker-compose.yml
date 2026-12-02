@@ -1,0 +1,14 @@
+services:
+  al-blaster:
+    image: ghcr.io/kucingcoder/al-blaster:latest
+    container_name: al-blaster
+    restart: unless-stopped
+    ports:
+      - "16969:16969"
+    environment:
+      TZ: Asia/Jakarta
+    volumes:
+      - al_blaster_data:/data
+
+volumes:
+  al_blaster_data:
