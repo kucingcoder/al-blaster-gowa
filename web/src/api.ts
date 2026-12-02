@@ -294,14 +294,9 @@ export const api = {
     ),
 };
 
-export function subscribeEvents(
-  onEvent: (ev: LiveEvent) => void,
-  onConnectionChange?: (connected: boolean) => void,
-): () => void {
+export function subscribeEvents(onEvent: (ev: LiveEvent) => void): () => void {
   const es = new EventSource('/api/events');
 
-  es.onopen = () => onConnectionChange?.(true);
-  es.onerror = () => onConnectionChange?.(false);
   es.onmessage = (msg) => {
     try {
       const parsed = JSON.parse(msg.data) as LiveEvent;
@@ -313,6 +308,5 @@ export function subscribeEvents(
 
   return () => {
     es.close();
-    onConnectionChange?.(false);
   };
 }

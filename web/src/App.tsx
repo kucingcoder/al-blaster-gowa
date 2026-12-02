@@ -58,7 +58,6 @@ export function App() {
   const [passwordDraft, setPasswordDraft] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
-  const [sseConnected, setSseConnected] = useState(false);
 
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [settings, setSettings] = useState<SettingsPublic | null>(null);
@@ -203,27 +202,24 @@ export function App() {
       }, 300);
     };
 
-    const unsub = subscribeEvents(
-      (ev) => {
-        if (ev.type === 'worker_state') {
-          setStats((prev) => (prev ? { ...prev, worker: ev.worker } : prev));
-        } else if (ev.type === 'queue_changed' || ev.type === 'message_updated') {
-          scheduleQueueRefresh();
-        } else if (ev.type === 'devices_changed') {
+    const unsub = subscribeEvents((ev) => {
+      if (ev.type === 'worker_state') {
+        setStats((prev) => (prev ? { ...prev, worker: ev.worker } : prev));
+      } else if (ev.type === 'queue_changed' || ev.type === 'message_updated') {
+        scheduleQueueRefresh();
+      } else if (ev.type === 'devices_changed') {
+        void api.listDevices().then(setDevices).catch(() => {});
+        scheduleQueueRefresh();
+      } else if (ev.type === 'pairing_updated') {
+        setPairings((prev) => ({ ...prev, [ev.pairing.device_id]: ev.pairing }));
+        if (ev.pairing.status === 'connected' || ev.pairing.status === 'logged_out') {
           void api.listDevices().then(setDevices).catch(() => {});
           scheduleQueueRefresh();
-        } else if (ev.type === 'pairing_updated') {
-          setPairings((prev) => ({ ...prev, [ev.pairing.device_id]: ev.pairing }));
-          if (ev.pairing.status === 'connected' || ev.pairing.status === 'logged_out') {
-            void api.listDevices().then(setDevices).catch(() => {});
-            scheduleQueueRefresh();
-          }
-        } else if (ev.type === 'activity_logged') {
-          scheduleLogRefresh();
         }
-      },
-      (connected) => setSseConnected(connected),
-    );
+      } else if (ev.type === 'activity_logged') {
+        scheduleLogRefresh();
+      }
+    });
 
     return () => {
       if (queueTimer !== null) window.clearTimeout(queueTimer);
@@ -600,11 +596,6 @@ export function App() {
           </div>
 
           <div className="topbar-actions">
-            <span className={`status-pill ${sseConnected ? 'ok' : 'neutral'}`}>
-              <span className="dot" aria-hidden="true" />
-              {sseConnected ? 'Live' : 'Connecting...'}
-            </span>
-
             <button
               type="button"
               className="btn btn-primary"
