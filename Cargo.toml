@@ -1,6 +1,6 @@
 [package]
 name = "al-blaster"
-version = "1.26.12"
+version = "1.27.1"
 edition = "2024"
 description = "Standalone Pure-Rust WhatsApp Gateway, Anti-Ban Scheduler & Blaster"
 
