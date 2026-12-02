@@ -30,6 +30,7 @@ pub async fn init_pool(config: &AppConfig) -> AppResult<SqlitePool> {
         .map_err(|e| crate::error::AppError::Internal(format!("Database migration failed: {e}")))?;
     ensure_initial_settings(&pool, config).await?;
     recover_stuck_processing(&pool).await?;
+    let _ = prune_old_activity_logs(&pool).await;
 
     Ok(pool)
 }
@@ -77,6 +78,18 @@ pub async fn get_settings(pool: &SqlitePool) -> AppResult<Settings> {
         .fetch_one(pool)
         .await?;
     Ok(settings)
+}
+
+pub const ACTIVITY_LOG_RETENTION_DAYS: i64 = 7;
+
+/// Delete activity logs older than 7 days to avoid unbounded database growth.
+pub async fn prune_old_activity_logs(pool: &SqlitePool) -> AppResult<u64> {
+    let cutoff = (Utc::now() - Duration::days(ACTIVITY_LOG_RETENTION_DAYS)).to_rfc3339();
+    let res = sqlx::query("DELETE FROM activity_logs WHERE created_at < ?")
+        .bind(&cutoff)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
 }
 
 pub async fn insert_activity_log(
@@ -345,4 +358,55 @@ pub async fn get_message_by_id(pool: &SqlitePool, id: i64) -> AppResult<Option<M
         .fetch_optional(pool)
         .await?;
     Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prune_old_activity_logs_keeps_only_last_7_days() {
+        let cfg = AppConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            database_url: "sqlite::memory:".to_string(),
+            sessions_dir: std::env::temp_dir().join("al-blaster-test-prune-logs"),
+            wa_device_name: "test".to_string(),
+            initial_api_key: String::new(),
+            initial_default_device_id: String::new(),
+        };
+        let pool = init_pool(&cfg).await.expect("init memory db");
+
+        let now = Utc::now();
+        let old_8d = (now - Duration::days(8)).to_rfc3339();
+        let old_7d_1m = (now - Duration::days(7) - Duration::minutes(1)).to_rfc3339();
+        let recent_6d = (now - Duration::days(6)).to_rfc3339();
+        let recent_now = now.to_rfc3339();
+
+        for (msg, ts) in [
+            ("too old 8d", old_8d),
+            ("too old 7d1m", old_7d_1m),
+            ("keep 6d", recent_6d),
+            ("keep now", recent_now),
+        ] {
+            sqlx::query(
+                "INSERT INTO activity_logs (level, category, message, created_at) VALUES ('info', 'worker', ?, ?)",
+            )
+            .bind(msg)
+            .bind(ts)
+            .execute(&pool)
+            .await
+            .expect("insert log");
+        }
+
+        let deleted = prune_old_activity_logs(&pool).await.expect("prune logs");
+        assert_eq!(deleted, 2);
+
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT message FROM activity_logs ORDER BY id ASC")
+                .fetch_all(&pool)
+                .await
+                .expect("fetch remaining");
+        assert_eq!(remaining, vec!["keep 6d", "keep now"]);
+    }
 }

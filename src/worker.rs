@@ -186,10 +186,17 @@ pub async fn run_dispatcher(state: AppState) {
     info!("al-blaster smart dispatcher started");
     let mut rng = StdRng::from_entropy();
     let mut shutdown_rx = state.subscribe_shutdown();
+    let mut last_log_prune = std::time::Instant::now();
 
     loop {
         if state.is_shutting_down() {
             break;
+        }
+        if last_log_prune.elapsed() >= std::time::Duration::from_secs(3600) {
+            if let Err(err) = db::prune_old_activity_logs(&state.pool).await {
+                warn!("Failed to prune old activity logs: {err}");
+            }
+            last_log_prune = std::time::Instant::now();
         }
         if let Err(err) = dispatch_iteration(&state, &mut rng).await {
             error!("Dispatcher loop error: {err}");

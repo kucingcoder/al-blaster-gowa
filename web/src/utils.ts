@@ -1,15 +1,16 @@
 import type { RecipientInput } from './types';
 
-const dateTimeFmt = new Intl.DateTimeFormat('en-US', {
-  dateStyle: 'short',
-  timeStyle: 'medium',
-});
-
 export function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return '—';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dateTimeFmt.format(dt);
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = dt.getFullYear();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  const sec = String(dt.getSeconds()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy}, ${hh}:${min}:${sec}`;
 }
 
 export function formatCountdown(iso: string | null | undefined, nowMs = Date.now()): string {

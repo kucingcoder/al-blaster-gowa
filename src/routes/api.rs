@@ -2506,6 +2506,7 @@ pub async fn list_logs(
     Query(q): Query<LogFilterQuery>,
 ) -> AppResult<Json<Value>> {
     require_full_access(&auth)?;
+    let _ = db::prune_old_activity_logs(&state.pool).await;
     let use_paginated = q.paginated.unwrap_or(false)
         || q.limit.is_some()
         || q.offset.is_some()

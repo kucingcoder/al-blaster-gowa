@@ -112,8 +112,9 @@ export function LogsPanel({ devices, refreshTick }: LogsPanelProps) {
     {
       key: 'id',
       label: 'Time',
-      width: '165px',
+      width: '175px',
       sortable: true,
+      cellClassName: 'single-line',
       render: (log) => (
         <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
           {formatTimestamp(log.created_at)}
@@ -129,6 +130,9 @@ export function LogsPanel({ devices, refreshTick }: LogsPanelProps) {
           <h2 id={captionId} className="card-title">
             Activity Logs ({table.total})
           </h2>
+          <p className="card-subtitle">
+            Retains the last 7 days of activity. Older logs are automatically purged.
+          </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={() => table.refresh()}>
           Refresh
