@@ -155,7 +155,9 @@ pub async fn forward_inbound_batch(
         };
 
         let received_at = Utc::now().to_rfc3339();
-        let msg_ts = info.timestamp.to_rfc3339();
+        let msg_ts = chrono::DateTime::from_timestamp_millis(info.timestamp.as_millis())
+            .map(|dt| dt.to_rfc3339())
+            .unwrap_or_else(|| received_at.clone());
         let wa_message_id = info.id.to_string();
 
         let payload_json = json!({

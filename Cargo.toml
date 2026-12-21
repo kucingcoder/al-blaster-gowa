@@ -29,8 +29,8 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-whatsapp-rust = { version = "0.7", default-features = false, features = ["tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "signal", "tracing"] }
-whatsapp-rust-sqlite-storage = { version = "0.7", default-features = false }
+whatsapp-rust = { version = "0.9", default-features = false, features = ["tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "signal", "tracing", "ring"] }
+whatsapp-rust-sqlite-storage = { version = "0.9", default-features = false }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

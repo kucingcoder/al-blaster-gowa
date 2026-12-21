@@ -207,7 +207,7 @@ impl NativeWaGateway {
             guard.remove(device_id)
         };
         if let Some(session) = prev {
-            session.client.disconnect().await;
+            let _ = session.client.shutdown().await;
             session.handle.abort();
         }
     }
@@ -229,7 +229,7 @@ impl NativeWaGateway {
 impl WaGateway for NativeWaGateway {
     async fn check_number(&self, device_id: &str, phone: &str) -> Result<bool, WaSendError> {
         let client = self.get_active_client(device_id).await?;
-        if !client.is_connected() || !client.is_logged_in() {
+        if !client.is_socket_connected() || !client.is_logged_in() {
             return Err(WaSendError::DeviceDisconnected(
                 "Device is not connected to WhatsApp".to_string(),
             ));
@@ -242,17 +242,27 @@ impl WaGateway for NativeWaGateway {
 
         let results = client
             .contacts()
-            .is_on_whatsapp(&[jid])
+            .is_on_whatsapp(std::slice::from_ref(&jid))
             .await
             .map_err(|e| WaSendError::Transient(format!("Failed to check WhatsApp number: {e}")))?;
-        Ok(results.first().map(|r| r.is_registered).unwrap_or(true))
+
+        match evaluate_registration_result(&jid, &results, phone)? {
+            true => Ok(true),
+            false => {
+                // Cross-check local LID/PN cache before treating the number as unregistered.
+                if let Ok(Some(_)) = client.get_lid_pn_entry(&jid).await {
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+        }
     }
 
     async fn send_typing(&self, device_id: &str, recipient: &str, composing: bool) {
         let Ok(client) = self.get_active_client(device_id).await else {
             return;
         };
-        if !client.is_connected() || !client.is_logged_in() {
+        if !client.is_socket_connected() || !client.is_logged_in() {
             return;
         }
         let Ok(jid) = parse_target_jid(recipient) else {
@@ -274,7 +284,7 @@ impl WaGateway for NativeWaGateway {
         media_url: &str,
     ) -> Result<WaSendSuccess, WaSendError> {
         let client = self.get_active_client(device_id).await?;
-        if !client.is_connected() || !client.is_logged_in() {
+        if !client.is_socket_connected() || !client.is_logged_in() {
             return Err(WaSendError::DeviceDisconnected(
                 "Device is not logged in or is currently disconnected".to_string(),
             ));
@@ -293,14 +303,11 @@ impl WaGateway for NativeWaGateway {
                     .upload(bytes, MediaType::Image, UploadOptions::default())
                     .await
                     .map_err(|e| WaSendError::Transient(format!("Failed to upload image to WhatsApp: {e}")))?;
-                media::image_message(
-                    uploaded,
-                    ImageOptions {
-                        caption: (!text.is_empty()).then(|| text.to_string()),
-                        mimetype: Some(mime),
-                        ..Default::default()
-                    },
-                )
+                let mut opts = ImageOptions::default().with_mimetype(mime);
+                if !text.is_empty() {
+                    opts = opts.with_caption(text.to_string());
+                }
+                media::image_message(uploaded, opts)
             }
             "file" => {
                 if media_url.trim().is_empty() {
@@ -314,15 +321,14 @@ impl WaGateway for NativeWaGateway {
                     .upload(bytes, MediaType::Document, UploadOptions::default())
                     .await
                     .map_err(|e| WaSendError::Transient(format!("Failed to upload document to WhatsApp: {e}")))?;
-                media::document_message(
-                    uploaded,
-                    DocumentOptions {
-                        mimetype: Some(mime),
-                        file_name: filename,
-                        caption: (!text.is_empty()).then(|| text.to_string()),
-                        ..Default::default()
-                    },
-                )
+                let mut opts = DocumentOptions::default().with_mimetype(mime);
+                if let Some(name) = filename {
+                    opts = opts.with_file_name(name);
+                }
+                if !text.is_empty() {
+                    opts = opts.with_caption(text.to_string());
+                }
+                media::document_message(uploaded, opts)
             }
             _ => wa::Message::text(text),
         };
@@ -333,7 +339,7 @@ impl WaGateway for NativeWaGateway {
             .map_err(classify_send_error)?;
 
         Ok(WaSendSuccess {
-            message_id: Some(res.message_id),
+            message_id: Some(res.message_id.to_string()),
         })
     }
 
@@ -343,14 +349,14 @@ impl WaGateway for NativeWaGateway {
         let mut out = HashMap::new();
 
         for (id, sess) in guard.iter() {
-            let state = if sess.client.is_connected() && sess.client.is_logged_in() {
+            let state = if sess.client.is_socket_connected() && sess.client.is_logged_in() {
                 "logged_in".to_string()
             } else if pairing_guard
                 .get(id)
                 .is_some_and(|p| p.status == "qr_ready" || p.status == "pair_code_ready" || p.status == "connecting")
             {
                 "pairing".to_string()
-            } else if sess.client.is_connected() {
+            } else if sess.client.is_socket_connected() {
                 "connected".to_string()
             } else {
                 "disconnected".to_string()
@@ -393,7 +399,7 @@ impl WaGateway for NativeWaGateway {
             .to_str()
             .ok_or_else(|| "Session file path is not valid UTF-8".to_string())?;
 
-        let raw_store = SqliteStore::new(db_path_str)
+        let raw_store = SqliteStore::open(db_path_str)
             .await
             .map_err(|e| format!("Failed to open SQLite session store for '{device_id}': {e}"))?;
         // Remove any legacy stored sent/pending protocol message payloads while preserving Signal credentials.
@@ -436,21 +442,19 @@ impl WaGateway for NativeWaGateway {
         cache_config.recent_messages =
             CacheEntryConfig::new(Some(std::time::Duration::from_secs(300)), 500);
 
-        let no_history_config = wa::device_props::HistorySyncConfig {
-            full_sync_days_limit: Some(0),
-            full_sync_size_mb_limit: Some(0),
-            storage_quota_mb: Some(0),
-            recent_sync_days_limit: Some(0),
-            inline_initial_payload_in_e2_ee_msg: Some(false),
-            support_call_log_history: Some(false),
-            support_bot_user_agent_chat_history: Some(false),
-            support_cag_reactions_and_polls: Some(false),
-            support_biz_hosted_msg: Some(false),
-            support_recent_sync_chunk_message_count_tuning: Some(false),
-            support_hosted_group_msg: Some(false),
-            support_fbid_bot_chat_history: Some(false),
-            ..Default::default()
-        };
+        let mut no_history_config = wa::device_props::HistorySyncConfig::default();
+        no_history_config.full_sync_days_limit = Some(0);
+        no_history_config.full_sync_size_mb_limit = Some(0);
+        no_history_config.storage_quota_mb = Some(0);
+        no_history_config.recent_sync_days_limit = Some(0);
+        no_history_config.inline_initial_payload_in_e2_ee_msg = Some(false);
+        no_history_config.support_call_log_history = Some(false);
+        no_history_config.support_bot_user_agent_chat_history = Some(false);
+        no_history_config.support_cag_reactions_and_polls = Some(false);
+        no_history_config.support_biz_hosted_msg = Some(false);
+        no_history_config.support_recent_sync_chunk_message_count_tuning = Some(false);
+        no_history_config.support_hosted_group_msg = Some(false);
+        no_history_config.support_fbid_bot_chat_history = Some(false);
 
         let mut builder = Bot::builder()
             .with_backend(store)
@@ -517,7 +521,7 @@ impl WaGateway for NativeWaGateway {
             guard.insert(device_id.clone(), ManagedSession { client, handle })
         };
         if let Some(prev) = prev {
-            prev.client.disconnect().await;
+            let _ = prev.client.shutdown().await;
             prev.handle.abort();
         }
 
@@ -598,7 +602,7 @@ impl WaGateway for NativeWaGateway {
             guard.remove(device_id)
         };
         if let Some(session) = prev {
-            session.client.logout().await;
+            let _ = session.client.logout().await;
             session.handle.abort();
         }
         self.remove_session_files(device_id).await;
@@ -659,7 +663,7 @@ impl WaGateway for NativeWaGateway {
             info!("Gracefully closing WhatsApp session '{id}'...");
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                session.client.disconnect(),
+                session.client.shutdown(),
             )
             .await;
             if tokio::time::timeout(std::time::Duration::from_secs(1), &mut session.handle)
@@ -1135,6 +1139,44 @@ impl NativeWaGateway {
     }
 }
 
+fn evaluate_registration_result(
+    queried: &Jid,
+    results: &[whatsapp_rust::features::IsOnWhatsAppResult],
+    phone: &str,
+) -> Result<bool, WaSendError> {
+    let entry = results
+        .iter()
+        .find(|r| {
+            r.jid.user == queried.user
+                || r.pn_jid.as_ref().is_some_and(|p| p.user == queried.user)
+        })
+        .or_else(|| (results.len() == 1).then(|| &results[0]));
+
+    let Some(res) = entry else {
+        // Incomplete response: fail-open so we don't skip a valid number.
+        return Ok(true);
+    };
+
+    // Any positive identity signal proves the account exists on WhatsApp.
+    if res.is_registered || res.lid.is_some() || res.is_business || res.verified_name.is_some() {
+        return Ok(true);
+    }
+
+    // Subprotocol errors (e.g. rate limit/timeout/privacy) must NOT be treated as unregistered.
+    if let Some(err) = &res.contact_error {
+        return Err(WaSendError::Transient(format!(
+            "WhatsApp contact check returned error for {phone}: {err:?}"
+        )));
+    }
+    if let Some(err) = &res.lid_error {
+        return Err(WaSendError::Transient(format!(
+            "WhatsApp LID check returned error for {phone}: {err:?}"
+        )));
+    }
+
+    Ok(false)
+}
+
 fn render_qr_svg(code: &str) -> Option<String> {
     QrCode::new(code.as_bytes()).ok().map(|qr| {
         qr.render::<svg::Color>()
@@ -1286,8 +1328,9 @@ use whatsapp_rust::wacore::store::error::Result as StoreResult;
 use whatsapp_rust::wacore::store::traits::{
     AppStateSyncKey, AppSyncStore, DeviceListRecord, DeviceStore, LidPnMappingEntry,
     MsgSecretEntry, MsgSecretStore, PendingInboundKey, PendingInboundRow, ProtocolStore,
-    SignalStore, TcTokenEntry,
+    SignalStore, StoredMessageSecret, TcTokenEntry,
 };
+use whatsapp_rust::wacore::types::labels::LabelCommit;
 
 #[async_trait]
 impl SignalStore for NoMessageDiskBackend {
@@ -1376,8 +1419,11 @@ impl AppSyncStore for NoMessageDiskBackend {
     async fn set_sync_key(&self, key_id: &[u8], key: AppStateSyncKey) -> StoreResult<()> {
         self.0.set_sync_key(key_id, key).await
     }
-    async fn get_version(&self, name: &str) -> StoreResult<HashState> {
+    async fn get_version(&self, name: &str) -> StoreResult<Option<HashState>> {
         self.0.get_version(name).await
+    }
+    async fn delete_version(&self, name: &str) -> StoreResult<()> {
+        self.0.delete_version(name).await
     }
     async fn set_version(&self, name: &str, state: HashState) -> StoreResult<()> {
         self.0.set_version(name, state).await
@@ -1403,11 +1449,33 @@ impl AppSyncStore for NoMessageDiskBackend {
     async fn delete_mutation_macs(&self, name: &str, index_macs: &[Vec<u8>]) -> StoreResult<()> {
         self.0.delete_mutation_macs(name, index_macs).await
     }
+    async fn commit_patch(
+        &self,
+        name: &str,
+        state: HashState,
+        removed_index_macs: &[Vec<u8>],
+        added: &[AppStateMutationMAC],
+    ) -> StoreResult<()> {
+        self.0
+            .commit_patch(name, state, removed_index_macs, added)
+            .await
+    }
     async fn clear_mutation_macs(&self, name: &str) -> StoreResult<()> {
         self.0.clear_mutation_macs(name).await
     }
     async fn get_latest_sync_key_id(&self) -> StoreResult<Option<Vec<u8>>> {
         self.0.get_latest_sync_key_id().await
+    }
+    async fn commit_snapshot_with_labels(
+        &self,
+        name: &str,
+        state: HashState,
+        mutation_macs: &[AppStateMutationMAC],
+        label_commit: Option<LabelCommit<'_>>,
+    ) -> StoreResult<()> {
+        self.0
+            .commit_snapshot_with_labels(name, state, mutation_macs, label_commit)
+            .await
     }
 }
 
@@ -1553,6 +1621,14 @@ impl MsgSecretStore for NoMessageDiskBackend {
     async fn put_msg_secrets(&self, entries: Vec<MsgSecretEntry>) -> StoreResult<usize> {
         // Never persist per-message secrets/metadata to session storage.
         Ok(entries.len())
+    }
+    async fn get_stored_msg_secret(
+        &self,
+        _chat: &str,
+        _sender: &str,
+        _msg_id: &str,
+    ) -> StoreResult<Option<StoredMessageSecret>> {
+        Ok(None)
     }
     async fn get_msg_secret(&self, _chat: &str, _sender: &str, _msg_id: &str) -> StoreResult<Option<Vec<u8>>> {
         Ok(None)
