@@ -3,7 +3,9 @@ use crate::anti_ban::{
     render_message,
 };
 use crate::db;
-use crate::models::{Device, LiveEvent, Message, Settings, UpdateStatus, WorkerSnapshot};
+use crate::models::{
+    Device, LiveEvent, Message, ScheduledMessageRecord, Settings, UpdateStatus, WorkerSnapshot,
+};
 use crate::wa_gateway::{WaGateway, WaSendError};
 use chrono::{DateTime, Duration, Utc};
 use rand::Rng;
@@ -248,6 +250,12 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
         return Ok(());
     }
 
+    let promoted = promote_due_scheduled_messages(state, &settings, now).await?;
+    if promoted > 0 {
+        state.emit(LiveEvent::ScheduledChanged);
+        state.emit(LiveEvent::QueueChanged);
+    }
+
     let now_str = now.to_rfc3339();
     let candidates: Vec<Message> = sqlx::query_as(
         r#"
@@ -269,7 +277,7 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
     .map_err(|e| e.to_string())?;
 
     if candidates.is_empty() {
-        let next_scheduled: Option<String> = sqlx::query_scalar(
+        let next_msg_scheduled: Option<String> = sqlx::query_scalar(
             r#"
             SELECT MIN(COALESCE(m.next_retry_at, m.scheduled_at))
             FROM messages m
@@ -281,6 +289,19 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
         .fetch_one(&state.pool)
         .await
         .map_err(|e| e.to_string())?;
+
+        let next_standalone_scheduled: Option<String> =
+            sqlx::query_scalar("SELECT MIN(scheduled_at) FROM scheduled_messages")
+                .fetch_one(&state.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+
+        let next_scheduled = match (next_msg_scheduled, next_standalone_scheduled) {
+            (Some(a), Some(b)) => Some(if a <= b { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
 
         let (detail, sleep_sec) = match next_scheduled {
             Some(ref ts) => {
@@ -380,6 +401,79 @@ async fn dispatch_iteration(state: &AppState, rng: &mut StdRng) -> Result<(), St
 
     wait_or_wake(&state, std::time::Duration::from_secs(sleep_secs)).await;
     Ok(())
+}
+
+async fn promote_due_scheduled_messages(
+    state: &AppState,
+    settings: &Settings,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let now_str = now.to_rfc3339();
+    let mut tx = state.pool.begin().await.map_err(|e| e.to_string())?;
+
+    let due: Vec<ScheduledMessageRecord> = sqlx::query_as(
+        r#"
+        SELECT *
+        FROM scheduled_messages
+        WHERE scheduled_at <= ?
+        ORDER BY scheduled_at ASC, id ASC
+        LIMIT 50
+        "#,
+    )
+    .bind(&now_str)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if due.is_empty() {
+        return Ok(0);
+    }
+
+    let mut promoted = 0u64;
+    for row in &due {
+        let del = sqlx::query("DELETE FROM scheduled_messages WHERE id = ?")
+            .bind(row.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        if del.rows_affected() == 0 {
+            continue;
+        }
+
+        sqlx::query(
+            r#"
+            INSERT INTO messages (
+                uuid, recipient, raw_recipient, message_type, template_text,
+                variables_json, media_url, priority, bypass_active_hours,
+                requested_device_id, auto_failover, status, max_attempts,
+                scheduled_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+            "#,
+        )
+        .bind(&row.uuid)
+        .bind(&row.recipient)
+        .bind(&row.raw_recipient)
+        .bind(&row.message_type)
+        .bind(&row.message_text)
+        .bind(&row.variables_json)
+        .bind(&row.media_url)
+        .bind(row.priority)
+        .bind(row.bypass_active_hours)
+        .bind(&row.requested_device_id)
+        .bind(row.auto_failover)
+        .bind(settings.max_retries)
+        .bind(&row.scheduled_at)
+        .bind(&now_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        promoted += 1;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(promoted)
 }
 
 async fn rollover_daily_counters(
@@ -1827,5 +1921,59 @@ mod tests {
 
         let snap = state.worker_snapshot.read().await.clone();
         assert_eq!(snap.state, "idle");
+    }
+
+    #[tokio::test]
+    async fn due_scheduled_message_is_promoted_and_future_remains() {
+        let gw = Arc::new(MockWaGateway::default());
+        let cfg = test_config("");
+        let pool = db::init_pool(&cfg).await.unwrap();
+        let settings = db::get_settings(&pool).await.unwrap();
+        let state = AppState::new(pool.clone(), gw);
+
+        let now = Utc::now();
+        let due_ts = (now - Duration::seconds(10)).to_rfc3339();
+        let future_ts = (now + Duration::hours(2)).to_rfc3339();
+        let now_str = now.to_rfc3339();
+
+        sqlx::query(
+            r#"
+            INSERT INTO scheduled_messages (
+                uuid, recipient, raw_recipient, message_type, message_text,
+                variables_json, media_url, priority, bypass_active_hours,
+                requested_device_id, auto_failover, scheduled_at, created_at, updated_at
+            ) VALUES
+                ('sched-due-1', '628111111111', '08111111111', 'text', 'Due msg', '{}', '', 0, 0, NULL, 0, ?, ?, ?),
+                ('sched-fut-2', '628222222222', '08222222222', 'text', 'Future msg', '{}', '', 0, 0, NULL, 0, ?, ?, ?)
+            "#,
+        )
+        .bind(&due_ts)
+        .bind(&now_str)
+        .bind(&now_str)
+        .bind(&future_ts)
+        .bind(&now_str)
+        .bind(&now_str)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let promoted = promote_due_scheduled_messages(&state, &settings, now)
+            .await
+            .expect("promote due scheduled messages");
+        assert_eq!(promoted, 1);
+
+        let remaining_uuids: Vec<String> =
+            sqlx::query_scalar("SELECT uuid FROM scheduled_messages ORDER BY id ASC")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining_uuids, vec!["sched-fut-2".to_string()]);
+
+        let queued_uuids: Vec<String> =
+            sqlx::query_scalar("SELECT uuid FROM messages ORDER BY id ASC")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(queued_uuids, vec!["sched-due-1".to_string()]);
     }
 }

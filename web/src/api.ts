@@ -8,6 +8,7 @@ import type {
   CompleteSetupResponse,
   CreateApiKeyPayload,
   CreateDevicePayload,
+  CreateScheduledMessagePayload,
   CreatedApiKeyResponse,
   DashboardStats,
   Device,
@@ -18,9 +19,11 @@ import type {
   PairCodePayload,
   PairingSnapshot,
   RecipientInput,
+  ScheduledMessage,
   SettingsPublic,
   UpdateApiKeyPayload,
   UpdateDevicePayload,
+  UpdateScheduledMessagePayload,
   UpdateSettingsPayload,
   UpdateStatus,
 } from './types';
@@ -252,6 +255,34 @@ export const api = {
 
   deleteMessage: (id: number) =>
     request<void>(`/messages/${id}`, { method: 'DELETE' }),
+
+  listScheduledMessages: (params: {
+    device_id?: string;
+    priority?: string | number;
+    search?: string;
+    sort_by?: string;
+    sort_dir?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }) => request<PaginatedResponse<ScheduledMessage>>(`/scheduled-messages${buildQuery(params)}`),
+
+  getScheduledMessage: (id: number) =>
+    request<ScheduledMessage>(`/scheduled-messages/${id}`),
+
+  createScheduledMessage: (payload: CreateScheduledMessagePayload) =>
+    request<ScheduledMessage>('/scheduled-messages', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateScheduledMessage: (id: number, payload: UpdateScheduledMessagePayload) =>
+    request<ScheduledMessage>(`/scheduled-messages/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteScheduledMessage: (id: number) =>
+    request<void>(`/scheduled-messages/${id}`, { method: 'DELETE' }),
 
   pauseQueue: () => request<{ queue_paused: boolean }>('/queue/pause', { method: 'POST' }),
   resumeQueue: () => request<{ queue_paused: boolean }>('/queue/resume', { method: 'POST' }),

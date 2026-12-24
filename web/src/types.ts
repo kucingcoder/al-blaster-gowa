@@ -243,6 +243,51 @@ export interface Message {
   sent_at: string | null;
 }
 
+export interface ScheduledMessage {
+  id: number;
+  uuid: string;
+  recipient: string;
+  raw_recipient: string;
+  message_type: 'text' | 'image' | 'file';
+  message: string;
+  variables: Record<string, string>;
+  media_url: string;
+  priority: number;
+  bypass_active_hours: boolean;
+  requested_device_id: string | null;
+  auto_failover: boolean;
+  scheduled_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateScheduledMessagePayload {
+  phone: string;
+  message: string;
+  message_type: 'text' | 'image' | 'file';
+  media_url?: string;
+  variables?: Record<string, string>;
+  priority?: number;
+  bypass_active_hours?: boolean;
+  device_id?: string;
+  auto_failover?: boolean;
+  scheduled_at: string;
+}
+
+export interface UpdateScheduledMessagePayload {
+  phone?: string;
+  message?: string;
+  message_type?: 'text' | 'image' | 'file';
+  media_url?: string;
+  variables?: Record<string, string>;
+  priority?: number;
+  bypass_active_hours?: boolean;
+  device_id?: string;
+  clear_device_id?: boolean;
+  auto_failover?: boolean;
+  scheduled_at?: string;
+}
+
 export interface PaginatedResponse<T> {
   items: T[];
   total: number;
@@ -314,6 +359,7 @@ export type LiveEvent =
   | { type: 'worker_state'; worker: WorkerSnapshot }
   | { type: 'message_updated'; message_id: number; status: string }
   | { type: 'queue_changed' }
+  | { type: 'scheduled_changed' }
   | { type: 'devices_changed' }
   | { type: 'pairing_updated'; pairing: PairingSnapshot }
   | { type: 'activity_logged'; log: ActivityLog };

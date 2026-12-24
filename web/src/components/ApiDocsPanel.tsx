@@ -7,7 +7,7 @@ interface ApiDocsPanelProps {
   notify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
-type DocsSection = 'auth' | 'send' | 'bulk' | 'devices' | 'webhooks' | 'events';
+type DocsSection = 'auth' | 'send' | 'scheduled' | 'bulk' | 'devices' | 'webhooks' | 'events';
 type LangTab = 'curl' | 'js' | 'php' | 'json';
 
 export function ApiDocsPanel({ devices, settings, notify }: ApiDocsPanelProps) {
@@ -33,6 +33,95 @@ export function ApiDocsPanel({ devices, settings, notify }: ApiDocsPanelProps) {
   const authHeaderCurl = effectiveKey ? `  -H "X-API-Key: ${effectiveKey}" \\\n` : '';
   const authHeaderJs = effectiveKey ? `\n    'X-API-Key': '${effectiveKey}',` : '';
   const authHeaderPhp = effectiveKey ? `\n    "X-API-Key: ${effectiveKey}",` : '';
+
+  const scheduledSnippets: Record<LangTab, string> = {
+    curl: `# Create scheduled message
+curl -X POST ${origin}/api/scheduled-messages \\
+${authHeaderCurl}  -H "Content-Type: application/json" \\
+  -d '{
+    "phone": "081234567890",
+    "message": "Halo {{name}}, pengingat jadwal Anda hari ini.",
+    "variables": { "name": "Budi" },
+    "device_id": "${sampleDevice}",
+    "scheduled_at": "2027-01-15T09:00:00Z"
+  }'
+
+# Edit before send
+curl -X PATCH ${origin}/api/scheduled-messages/1 \\
+${authHeaderCurl}  -H "Content-Type: application/json" \\
+  -d '{
+    "message": "Halo {{name}}, jadwal diperbarui ke pukul 10:00 UTC.",
+    "scheduled_at": "2027-01-15T10:00:00Z"
+  }'
+
+# Delete before send
+curl -X DELETE ${origin}/api/scheduled-messages/1 \\
+${authHeaderCurl.trimEnd()}`,
+    js: `// Create scheduled message
+const created = await fetch('${origin}/api/scheduled-messages', {
+  method: 'POST',
+  headers: {${authHeaderJs}
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    phone: '081234567890',
+    message: 'Halo {{name}}, pengingat jadwal Anda hari ini.',
+    variables: { name: 'Budi' },
+    device_id: '${sampleDevice}',
+    scheduled_at: '2027-01-15T09:00:00Z',
+  }),
+}).then((r) => r.json());
+
+// Edit before send
+await fetch(\`${origin}/api/scheduled-messages/\${created.id}\`, {
+  method: 'PATCH',
+  headers: {${authHeaderJs}
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    message: 'Halo {{name}}, jadwal diperbarui ke pukul 10:00 UTC.',
+    scheduled_at: '2027-01-15T10:00:00Z',
+  }),
+});
+
+// Delete before send
+await fetch(\`${origin}/api/scheduled-messages/\${created.id}\`, {
+  method: 'DELETE',
+  headers: {${authHeaderJs}
+  },
+});`,
+    php: `<?php
+// Create scheduled message
+$ch = curl_init('${origin}/api/scheduled-messages');
+curl_setopt_array($ch, [
+  CURLOPT_POST => true,
+  CURLOPT_RETURNTRANSFER => true,
+  CURLOPT_HTTPHEADER => [${authHeaderPhp}
+    "Content-Type: application/json",
+  ],
+  CURLOPT_POSTFIELDS => json_encode([
+    "phone" => "081234567890",
+    "message" => "Halo {{name}}, pengingat jadwal Anda hari ini.",
+    "variables" => ["name" => "Budi"],
+    "device_id" => "${sampleDevice}",
+    "scheduled_at" => "2027-01-15T09:00:00Z",
+  ]),
+]);
+$res = curl_exec($ch);
+curl_close($ch);`,
+    json: `{
+  "phone": "081234567890",
+  "message": "Halo {{name}}, pengingat jadwal Anda hari ini.",
+  "message_type": "text",
+  "media_url": "",
+  "variables": { "name": "Budi" },
+  "priority": 0,
+  "bypass_active_hours": false,
+  "device_id": "${sampleDevice}",
+  "auto_failover": false,
+  "scheduled_at": "2027-01-15T09:00:00Z"
+}`,
+  };
 
   const singleSnippets: Record<LangTab, string> = {
     curl: `curl -X POST ${origin}/api/messages \\
@@ -279,6 +368,7 @@ echo json_encode(['ok' => true]);`;
               [
                 ['auth', 'Auth & Scopes'],
                 ['send', 'Send Message & OTP'],
+                ['scheduled', 'Scheduled Messages'],
                 ['bulk', 'Bulk & Campaign Blast'],
                 ['devices', 'WA Devices & Pairing'],
                 ['webhooks', 'Inbound Webhooks'],
@@ -358,6 +448,84 @@ echo json_encode(['ok' => true]);`;
                   className="btn btn-sm"
                   style={{ position: 'absolute', insetBlockStart: '0.55rem', insetInlineEnd: '0.55rem' }}
                   onClick={() => void copyText(singleSnippets[lang], 'Request example')}
+                >
+                  Copy
+                </button>
+              </div>
+            </section>
+          ) : null}
+
+          {section === 'scheduled' ? (
+            <section className="card form-stack">
+              <div className="card-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                  <span className="method-badge POST">CRUD</span>
+                  <code className="mono">/api/scheduled-messages</code>
+                </div>
+                <div className="filter-pills">
+                  {(['curl', 'js', 'php', 'json'] as LangTab[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={`btn btn-sm ${lang === t ? 'btn-primary' : ''}`}
+                      onClick={() => setLang(t)}
+                    >
+                      {t.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="card-subtitle">
+                Standalone one-time scheduled messages. While a message has not been sent yet, you can list, read, edit (<code>PATCH</code>), or delete (<code>DELETE</code>) it. Once <code>scheduled_at</code> arrives, the worker moves it into the send queue and deletes it automatically after delivery.
+              </p>
+
+              <div className="table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th style={{ inlineSize: '95px' }}>Method</th>
+                      <th style={{ inlineSize: '260px' }}>Endpoint</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><span className="method-badge GET">GET</span></td>
+                      <td className="mono">/api/scheduled-messages</td>
+                      <td>List pending scheduled messages (supports <code>device_id</code>, <code>priority</code>, <code>search</code>, <code>sort_by</code>, <code>sort_dir</code>, <code>limit</code>, <code>offset</code>)</td>
+                    </tr>
+                    <tr>
+                      <td><span className="method-badge POST">POST</span></td>
+                      <td className="mono">/api/scheduled-messages</td>
+                      <td>Create a one-time scheduled message (requires RFC3339 <code>scheduled_at</code>)</td>
+                    </tr>
+                    <tr>
+                      <td><span className="method-badge GET">GET</span></td>
+                      <td className="mono">/api/scheduled-messages/&#123;id&#125;</td>
+                      <td>Fetch a pending scheduled message with full editable content</td>
+                    </tr>
+                    <tr>
+                      <td><span className="method-badge PATCH">PATCH</span></td>
+                      <td className="mono">/api/scheduled-messages/&#123;id&#125;</td>
+                      <td>Edit recipient, message body, media, variables, priority, sender device (<code>clear_device_id</code>), or <code>scheduled_at</code> before send</td>
+                    </tr>
+                    <tr>
+                      <td><span className="method-badge DELETE">DELETE</span></td>
+                      <td className="mono">/api/scheduled-messages/&#123;id&#125;</td>
+                      <td>Delete a scheduled message before send (returns <code>204 No Content</code>)</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="code-block-wrap">
+                <pre className="code-block">{scheduledSnippets[lang]}</pre>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ position: 'absolute', insetBlockStart: '0.55rem', insetInlineEnd: '0.55rem' }}
+                  onClick={() => void copyText(scheduledSnippets[lang], 'Scheduled example')}
                 >
                   Copy
                 </button>

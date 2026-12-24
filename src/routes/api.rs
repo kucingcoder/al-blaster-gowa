@@ -8,8 +8,9 @@ use crate::models::{
     CreateCampaignRequest, CreateDeviceRequest, DailyStatAggregate, DailyStatPoint,
     DashboardStats, Device, DevicePublic, EnqueueMessageRequest, LiveEvent, LogFilterQuery,
     LoginRequest, Message, MessageFilterQuery, PaginatedList, PairCodeRequest, PairingSnapshot,
-    QueueCounts, Settings, SettingsPublic, UpdateApiKeyRequest, UpdateDeviceRequest,
-    UpdateSettingsRequest, UpdateStatus,
+    QueueCounts, ScheduledMessage, ScheduledMessageFilterQuery, ScheduledMessageRecord,
+    CreateScheduledMessageRequest, UpdateScheduledMessageRequest, Settings, SettingsPublic,
+    UpdateApiKeyRequest, UpdateDeviceRequest, UpdateSettingsRequest, UpdateStatus,
 };
 use crate::routes::{
     AuthContext, AuthRole, has_valid_web_session, require_full_access, require_web_admin,
@@ -2029,6 +2030,345 @@ fn validate_optional_rfc3339(value: Option<&str>) -> AppResult<Option<String>> {
             Ok(Some(dt.with_timezone(&Utc).to_rfc3339()))
         }
     }
+}
+
+fn validate_required_rfc3339(value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "scheduled_at is required (RFC3339 timestamp)".to_string(),
+        ));
+    }
+    let dt = DateTime::parse_from_rfc3339(trimmed)
+        .map_err(|_| AppError::BadRequest(format!("Invalid RFC3339 timestamp: {trimmed}")))?;
+    Ok(dt.with_timezone(&Utc).to_rfc3339())
+}
+
+fn ensure_scheduled_message_scope(
+    auth: &AuthContext,
+    msg: &ScheduledMessageRecord,
+) -> AppResult<()> {
+    match &auth.role {
+        AuthRole::WebAdmin | AuthRole::MasterApi => Ok(()),
+        AuthRole::ScopedApi(allowed_ids) => {
+            let owned = msg
+                .requested_device_id
+                .as_deref()
+                .map(|id| allowed_ids.iter().any(|a| a == id))
+                .unwrap_or(false);
+            if owned {
+                Ok(())
+            } else {
+                Err(AppError::Forbidden(
+                    "This scheduled message does not belong to any device permitted by this API Key"
+                        .to_string(),
+                ))
+            }
+        }
+    }
+}
+
+pub async fn list_scheduled_messages(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(q): Query<ScheduledMessageFilterQuery>,
+) -> AppResult<Json<PaginatedList<ScheduledMessage>>> {
+    let scoped_devs = scoped_device_ids(&auth);
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let device_id = clean_filter_opt(q.device_id);
+    let priority = q.priority;
+    let search = like_pattern(q.search);
+    let sort_col = match q.sort_by.as_deref() {
+        Some("recipient") => "recipient",
+        Some("priority") => "priority",
+        Some("created_at") => "created_at",
+        _ => "scheduled_at",
+    };
+    let sort_dir = match q.sort_dir.as_deref() {
+        Some("desc") | Some("DESC") => "DESC",
+        _ => "ASC",
+    };
+
+    let build_where = |qb: &mut QueryBuilder<'_, sqlx::Sqlite>| {
+        qb.push(" WHERE 1 = 1 ");
+        if let Some(ids) = scoped_devs {
+            qb.push(" AND ");
+            push_in_list(qb, "requested_device_id", ids);
+        }
+        if let Some(ref did) = device_id {
+            qb.push(" AND requested_device_id = ").push_bind(did.clone());
+        }
+        if let Some(prio) = priority {
+            qb.push(" AND priority = ").push_bind(prio);
+        }
+        if let Some(ref s) = search {
+            qb.push(" AND (recipient LIKE ")
+                .push_bind(s.clone())
+                .push(" OR message_text LIKE ")
+                .push_bind(s.clone())
+                .push(" OR COALESCE(requested_device_id, '') LIKE ")
+                .push_bind(s.clone())
+                .push(")");
+        }
+    };
+
+    let mut total_qb =
+        QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM scheduled_messages");
+    build_where(&mut total_qb);
+    let total: i64 = total_qb.build_query_scalar().fetch_one(&state.pool).await?;
+
+    let mut list_qb =
+        QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM scheduled_messages");
+    build_where(&mut list_qb);
+    list_qb
+        .push(" ORDER BY ")
+        .push(sort_col)
+        .push(" ")
+        .push(sort_dir)
+        .push(", id ASC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let rows: Vec<ScheduledMessageRecord> = list_qb.build_query_as().fetch_all(&state.pool).await?;
+    let items: Vec<ScheduledMessage> = rows.into_iter().map(Into::into).collect();
+
+    Ok(Json(PaginatedList {
+        items,
+        total,
+        limit,
+        offset,
+    }))
+}
+
+pub async fn get_scheduled_message(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<ScheduledMessage>> {
+    let row = sqlx::query_as::<_, ScheduledMessageRecord>(
+        "SELECT * FROM scheduled_messages WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("Scheduled message #{id} not found")))?;
+    ensure_scheduled_message_scope(&auth, &row)?;
+    Ok(Json(row.into()))
+}
+
+pub async fn create_scheduled_message(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<CreateScheduledMessageRequest>,
+) -> AppResult<(StatusCode, Json<ScheduledMessage>)> {
+    let settings = db::get_settings(&state.pool).await?;
+    let normalized = normalize_recipient(&req.phone, &settings.default_country_code)
+        .map_err(AppError::BadRequest)?;
+    validate_message_payload(&req.message_type, &req.message, &req.media_url)?;
+    let scheduled_at = validate_required_rfc3339(&req.scheduled_at)?;
+
+    let (requested_device_id, auto_failover) = enforce_scoped_sender(
+        &state.pool,
+        &auth,
+        req.device_id,
+        req.auto_failover,
+        &settings.default_country_code,
+    )
+    .await?;
+
+    let vars_json = serde_json::to_string(&req.variables)
+        .map_err(|e| AppError::BadRequest(format!("Invalid variables: {e}")))?;
+    let now = Utc::now().to_rfc3339();
+    let msg_uuid = Uuid::new_v4().to_string();
+
+    let inserted = sqlx::query_as::<_, ScheduledMessageRecord>(
+        r#"
+        INSERT INTO scheduled_messages (
+            uuid, recipient, raw_recipient, message_type, message_text, variables_json,
+            media_url, priority, bypass_active_hours, requested_device_id, auto_failover,
+            scheduled_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING *
+        "#,
+    )
+    .bind(&msg_uuid)
+    .bind(&normalized)
+    .bind(req.phone.trim())
+    .bind(req.message_type.trim())
+    .bind(&req.message)
+    .bind(&vars_json)
+    .bind(req.media_url.trim())
+    .bind(req.priority)
+    .bind(req.bypass_active_hours)
+    .bind(requested_device_id)
+    .bind(auto_failover)
+    .bind(&scheduled_at)
+    .bind(&now)
+    .bind(&now)
+    .fetch_one(&state.pool)
+    .await?;
+
+    state.emit(LiveEvent::ScheduledChanged);
+    state.notify_worker();
+
+    Ok((StatusCode::CREATED, Json(inserted.into())))
+}
+
+pub async fn update_scheduled_message(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<i64>,
+    Json(req): Json<UpdateScheduledMessageRequest>,
+) -> AppResult<Json<ScheduledMessage>> {
+    let existing = sqlx::query_as::<_, ScheduledMessageRecord>(
+        "SELECT * FROM scheduled_messages WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(format!(
+            "Scheduled message #{id} not found (it may already have been sent or deleted)"
+        ))
+    })?;
+    ensure_scheduled_message_scope(&auth, &existing)?;
+
+    let settings = db::get_settings(&state.pool).await?;
+
+    let (recipient, raw_recipient) = match req.phone {
+        Some(ref p) => {
+            let norm = normalize_recipient(p, &settings.default_country_code)
+                .map_err(AppError::BadRequest)?;
+            (norm, p.trim().to_string())
+        }
+        None => (existing.recipient.clone(), existing.raw_recipient.clone()),
+    };
+
+    let message_type = req
+        .message_type
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| existing.message_type.clone());
+    let message_text = req.message.unwrap_or_else(|| existing.message_text.clone());
+    let media_url = req
+        .media_url
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| existing.media_url.clone());
+
+    validate_message_payload(&message_type, &message_text, &media_url)?;
+
+    let variables_json = match req.variables {
+        Some(v) => serde_json::to_string(&v)
+            .map_err(|e| AppError::BadRequest(format!("Invalid variables: {e}")))?,
+        None => existing.variables_json.clone(),
+    };
+
+    let priority = req.priority.unwrap_or(existing.priority);
+    let bypass_active_hours = req
+        .bypass_active_hours
+        .unwrap_or(existing.bypass_active_hours);
+    let scheduled_at = match req.scheduled_at {
+        Some(ref ts) => validate_required_rfc3339(ts)?,
+        None => existing.scheduled_at.clone(),
+    };
+
+    let (requested_device_id, auto_failover) =
+        if req.clear_device_id.unwrap_or(false) || req.device_id.is_some() || req.auto_failover.is_some() {
+            let target_dev = if req.clear_device_id.unwrap_or(false) {
+                None
+            } else {
+                req.device_id.or_else(|| existing.requested_device_id.clone())
+            };
+            let target_failover = req.auto_failover.unwrap_or(existing.auto_failover);
+            enforce_scoped_sender(
+                &state.pool,
+                &auth,
+                target_dev,
+                target_failover,
+                &settings.default_country_code,
+            )
+            .await?
+        } else {
+            (existing.requested_device_id.clone(), existing.auto_failover)
+        };
+
+    let now = Utc::now().to_rfc3339();
+    let updated = sqlx::query_as::<_, ScheduledMessageRecord>(
+        r#"
+        UPDATE scheduled_messages
+        SET recipient = ?,
+            raw_recipient = ?,
+            message_type = ?,
+            message_text = ?,
+            variables_json = ?,
+            media_url = ?,
+            priority = ?,
+            bypass_active_hours = ?,
+            requested_device_id = ?,
+            auto_failover = ?,
+            scheduled_at = ?,
+            updated_at = ?
+        WHERE id = ?
+        RETURNING *
+        "#,
+    )
+    .bind(&recipient)
+    .bind(&raw_recipient)
+    .bind(&message_type)
+    .bind(&message_text)
+    .bind(&variables_json)
+    .bind(&media_url)
+    .bind(priority)
+    .bind(bypass_active_hours)
+    .bind(&requested_device_id)
+    .bind(auto_failover)
+    .bind(&scheduled_at)
+    .bind(&now)
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(format!(
+            "Scheduled message #{id} was already sent or deleted before update could apply"
+        ))
+    })?;
+
+    state.emit(LiveEvent::ScheduledChanged);
+    state.notify_worker();
+
+    Ok(Json(updated.into()))
+}
+
+pub async fn delete_scheduled_message(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    let existing = sqlx::query_as::<_, ScheduledMessageRecord>(
+        "SELECT * FROM scheduled_messages WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(format!(
+            "Scheduled message #{id} not found (it may already have been sent or deleted)"
+        ))
+    })?;
+    ensure_scheduled_message_scope(&auth, &existing)?;
+
+    let res = sqlx::query("DELETE FROM scheduled_messages WHERE id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!(
+            "Scheduled message #{id} not found (it may already have been sent or deleted)"
+        )));
+    }
+
+    state.emit(LiveEvent::ScheduledChanged);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn list_messages(

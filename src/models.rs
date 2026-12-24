@@ -554,6 +554,7 @@ pub enum LiveEvent {
     WorkerState { worker: WorkerSnapshot },
     MessageUpdated { message_id: i64, status: String },
     QueueChanged,
+    ScheduledChanged,
     DevicesChanged,
     PairingUpdated { pairing: PairingSnapshot },
     ActivityLogged { log: ActivityLog },
@@ -652,4 +653,117 @@ pub struct UpdateStatus {
     pub update_command: String,
     pub checked_at: String,
     pub check_error: Option<String>,
+}
+
+/// Standalone one-time scheduled message row stored in `scheduled_messages`.
+#[derive(Debug, Clone, FromRow)]
+pub struct ScheduledMessageRecord {
+    pub id: i64,
+    pub uuid: String,
+    pub recipient: String,
+    pub raw_recipient: String,
+    pub message_type: String,
+    pub message_text: String,
+    pub variables_json: String,
+    pub media_url: String,
+    pub priority: i64,
+    pub bypass_active_hours: bool,
+    pub requested_device_id: Option<String>,
+    pub auto_failover: bool,
+    pub scheduled_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Public representation of a scheduled message returned by `/api/scheduled-messages`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledMessage {
+    pub id: i64,
+    pub uuid: String,
+    pub recipient: String,
+    pub raw_recipient: String,
+    pub message_type: String,
+    pub message: String,
+    pub variables: HashMap<String, String>,
+    pub media_url: String,
+    pub priority: i64,
+    pub bypass_active_hours: bool,
+    pub requested_device_id: Option<String>,
+    pub auto_failover: bool,
+    pub scheduled_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<ScheduledMessageRecord> for ScheduledMessage {
+    fn from(r: ScheduledMessageRecord) -> Self {
+        let variables =
+            serde_json::from_str::<HashMap<String, String>>(&r.variables_json).unwrap_or_default();
+        Self {
+            id: r.id,
+            uuid: r.uuid,
+            recipient: r.recipient,
+            raw_recipient: r.raw_recipient,
+            message_type: r.message_type,
+            message: r.message_text,
+            variables,
+            media_url: r.media_url,
+            priority: r.priority,
+            bypass_active_hours: r.bypass_active_hours,
+            requested_device_id: r.requested_device_id,
+            auto_failover: r.auto_failover,
+            scheduled_at: r.scheduled_at,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateScheduledMessageRequest {
+    pub phone: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default = "default_message_type")]
+    pub message_type: String,
+    #[serde(default)]
+    pub media_url: String,
+    #[serde(default)]
+    pub variables: HashMap<String, String>,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default)]
+    pub bypass_active_hours: bool,
+    #[serde(alias = "requested_device_id", alias = "sender", alias = "sender_phone")]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub auto_failover: bool,
+    pub scheduled_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateScheduledMessageRequest {
+    pub phone: Option<String>,
+    pub message: Option<String>,
+    pub message_type: Option<String>,
+    pub media_url: Option<String>,
+    pub variables: Option<HashMap<String, String>>,
+    pub priority: Option<i64>,
+    pub bypass_active_hours: Option<bool>,
+    #[serde(alias = "requested_device_id", alias = "sender", alias = "sender_phone")]
+    pub device_id: Option<String>,
+    pub clear_device_id: Option<bool>,
+    pub auto_failover: Option<bool>,
+    pub scheduled_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ScheduledMessageFilterQuery {
+    pub device_id: Option<String>,
+    pub priority: Option<i64>,
+    pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }

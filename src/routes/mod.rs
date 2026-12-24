@@ -110,6 +110,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/messages/{id}", delete(api::delete_message))
         .route("/messages/{id}/retry", post(api::retry_message))
         .route("/messages/{id}/cancel", post(api::cancel_message))
+        .route(
+            "/scheduled-messages",
+            get(api::list_scheduled_messages).post(api::create_scheduled_message),
+        )
+        .route(
+            "/scheduled-messages/{id}",
+            get(api::get_scheduled_message)
+                .patch(api::update_scheduled_message)
+                .delete(api::delete_scheduled_message),
+        )
         .route("/queue/pause", post(api::pause_queue))
         .route("/queue/resume", post(api::resume_queue))
         .route("/queue/retry-failed", post(api::retry_all_failed))
@@ -1105,5 +1115,165 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(key_page["total"], 1);
         assert_eq!(key_page["items"][0]["name"], "Key Two");
+    }
+
+    #[tokio::test]
+    async fn scheduled_messages_crud_and_scope_work() {
+        let (app, state) = test_app().await;
+        let cookie = setup_with_password_cookie(&app, "secret123").await;
+
+        for (id, label) in [("dev-1", "WA 1"), ("dev-2", "WA 2")] {
+            let (st, _, _) = req_full(
+                &app,
+                Method::POST,
+                "/api/devices",
+                Some(json!({ "id": id, "label": label, "auto_connect": false })),
+                None,
+                Some(&cookie),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+        }
+
+        // Create scoped key limited to dev-1
+        let (st, _, key_res) = req_full(
+            &app,
+            Method::POST,
+            "/api/keys",
+            Some(json!({ "name": "Scoped 1", "role": "scoped", "allowed_device_ids": ["dev-1"] })),
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let scoped_key = key_res["raw_key"].as_str().unwrap().to_string();
+
+        // Missing/invalid scheduled_at rejected
+        let (st, _, _) = req_full(
+            &app,
+            Method::POST,
+            "/api/scheduled-messages",
+            Some(json!({
+                "phone": "081234567890",
+                "message": "Halo",
+                "scheduled_at": "not-a-timestamp"
+            })),
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let future1 = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+        let future2 = (chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339();
+
+        // Create scheduled message on dev-1 (queue table must stay empty!)
+        let (st, _, created) = req_full(
+            &app,
+            Method::POST,
+            "/api/scheduled-messages",
+            Some(json!({
+                "phone": "0812-3456-7890",
+                "message": "Halo {{name}}, jadwal awal",
+                "variables": { "name": "Budi" },
+                "device_id": "dev-1",
+                "scheduled_at": future1
+            })),
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let sched_id = created["id"].as_i64().unwrap();
+        assert_eq!(created["recipient"], "6281234567890");
+        assert_eq!(created["message"], "Halo {{name}}, jadwal awal");
+
+        let queue_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(queue_count, 0);
+
+        // Create one on dev-2 to verify scoped API isolation
+        let (st, _, other) = req_full(
+            &app,
+            Method::POST,
+            "/api/scheduled-messages",
+            Some(json!({
+                "phone": "081200001111",
+                "message": "Pesan dev-2",
+                "device_id": "dev-2",
+                "scheduled_at": future1
+            })),
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let other_id = other["id"].as_i64().unwrap();
+
+        // Scoped key sees only dev-1 item and cannot read/edit/delete dev-2 item
+        let (st, list_scoped) = json_req(
+            &app,
+            Method::GET,
+            "/api/scheduled-messages",
+            None,
+            Some(&scoped_key),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list_scoped["total"], 1);
+        assert_eq!(list_scoped["items"][0]["id"], sched_id);
+
+        let (st, _) = json_req(
+            &app,
+            Method::GET,
+            &format!("/api/scheduled-messages/{other_id}"),
+            None,
+            Some(&scoped_key),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Edit scheduled message via API
+        let (st, updated) = json_req(
+            &app,
+            Method::PATCH,
+            &format!("/api/scheduled-messages/{sched_id}"),
+            Some(json!({
+                "phone": "081399998888",
+                "message": "Halo {{name}}, jadwal diubah",
+                "priority": 5,
+                "scheduled_at": future2
+            })),
+            Some(&scoped_key),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated["recipient"], "6281399998888");
+        assert_eq!(updated["message"], "Halo {{name}}, jadwal diubah");
+        assert_eq!(updated["priority"], 5);
+
+        // Delete scheduled message via API -> subsequent GET returns 404
+        let (st, _) = json_req(
+            &app,
+            Method::DELETE,
+            &format!("/api/scheduled-messages/{sched_id}"),
+            None,
+            Some(&scoped_key),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+
+        let (st, _, _) = req_full(
+            &app,
+            Method::GET,
+            &format!("/api/scheduled-messages/{sched_id}"),
+            None,
+            None,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
     }
 }

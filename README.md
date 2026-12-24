@@ -200,6 +200,8 @@ During `.deb` upgrades:
 | `POST` | `/api/messages` | Enqueue a single message (supports `device_id` ID/phone, `auto_failover`, `priority`, `idempotency_key`, `scheduled_at`) |
 | `POST` | `/api/messages/bulk` | Create a campaign & enqueue bulk recipients (supports `device_id`, `auto_failover`) |
 | `GET` | `/api/messages` | List active queued messages waiting for anti-ban delay (finished items are deleted automatically) |
+| `GET` / `POST` | `/api/scheduled-messages` | List & create standalone one-time scheduled messages (requires RFC3339 `scheduled_at`) |
+| `GET` / `PATCH` / `DELETE` | `/api/scheduled-messages/{id}` | Inspect, edit, or delete a scheduled message before it is sent (automatically removed after dispatch) |
 | `POST` | `/api/queue/pause` / `resume` | Pause / resume the global dispatcher queue |
 | `GET` / `POST` | `/api/devices` | List & add new WhatsApp devices (starts QR pairing) |
 | `PATCH` / `DELETE` | `/api/devices/{id}` | Configure daily quota, Webhook URL/Secret, or delete a device |

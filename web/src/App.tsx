@@ -10,6 +10,7 @@ import { OverviewPanel } from './components/OverviewPanel';
 import { PasswordToggleButton } from './components/PasswordToggleButton';
 import { QueuePanel } from './components/QueuePanel';
 import { QuickSendModal } from './components/QuickSendModal';
+import { ScheduledMessagesPanel } from './components/ScheduledMessagesPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { ToastRegion } from './components/ToastRegion';
@@ -28,6 +29,7 @@ import type {
 type TabKey =
   | 'overview'
   | 'queue'
+  | 'scheduled'
   | 'campaigns'
   | 'devices'
   | 'logs'
@@ -68,6 +70,7 @@ export function App() {
   const [recentMessages, setRecentMessages] = useState<Message[]>([]);
 
   const [queueTick, setQueueTick] = useState(0);
+  const [scheduledTick, setScheduledTick] = useState(0);
   const [campaignsTick, setCampaignsTick] = useState(0);
   const [logsTick, setLogsTick] = useState(0);
   const [keysTick, setKeysTick] = useState(0);
@@ -233,6 +236,8 @@ export function App() {
         setStats((prev) => (prev ? { ...prev, worker: ev.worker } : prev));
       } else if (ev.type === 'queue_changed' || ev.type === 'message_updated') {
         scheduleQueueRefresh();
+      } else if (ev.type === 'scheduled_changed') {
+        setScheduledTick((t) => t + 1);
       } else if (ev.type === 'devices_changed') {
         void api.listDevices().then(setDevices).catch(() => {});
         scheduleQueueRefresh();
@@ -448,6 +453,21 @@ export function App() {
                 {pendingQueueCount > 0 ? (
                   <span className="nav-badge">{pendingQueueCount}</span>
                 ) : null}
+              </button>
+
+              <button
+                type="button"
+                className="nav-tab"
+                aria-current={tab === 'scheduled' ? 'page' : undefined}
+                onClick={() => navigateTo('scheduled')}
+              >
+                <span className="nav-tab-inner">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 7v5l3 2" />
+                  </svg>
+                  Scheduled
+                </span>
               </button>
 
               <button
@@ -692,6 +712,15 @@ export function App() {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               refreshTick={queueTick}
+              onRefresh={() => void refreshOverviewQueue()}
+              notify={notify}
+            />
+          ) : null}
+
+          {tab === 'scheduled' ? (
+            <ScheduledMessagesPanel
+              devices={devices}
+              refreshTick={scheduledTick}
               onRefresh={() => void refreshOverviewQueue()}
               notify={notify}
             />
